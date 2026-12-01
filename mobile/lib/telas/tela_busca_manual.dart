@@ -826,13 +826,15 @@ class _ManualSearchScreenState extends State<ManualSearchScreen> {
                                   ),
                                   style: LedButton.styleFrom(
                                     backgroundColor: _accent,
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 14, vertical: 10),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 14, vertical: 10),
+                                  ),
+                                ),
                               ),
-                            ),
+                            ],
                           ),
-                        ],
-                      ),
+                        );
+                      },
                     ),
                   if (_isSearching)
                     Container(

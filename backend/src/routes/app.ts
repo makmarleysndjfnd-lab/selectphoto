@@ -5,8 +5,8 @@ import crypto from 'crypto';
 import { authenticateToken, AuthRequest } from '../middleware/authMiddleware';
 import { recordDeviceTelemetry } from '../services/operationalMetricsService';
 
-export const CURRENT_APP_VERSION = '1.0.41';
-export const CURRENT_BUILD_NUMBER = 57;
+export const CURRENT_APP_VERSION = '1.0.42';
+export const CURRENT_BUILD_NUMBER = 58;
 
 export interface ApkReleaseDescriptor {
   version: string;
@@ -22,9 +22,9 @@ export interface ApkReleaseDescriptor {
  * endpoint exclusivamente ao artefato que passou pela auditoria do manifesto.
  */
 export const RELEASE_APK: Readonly<ApkReleaseDescriptor> = Object.freeze({
-  version: '1.0.41',
-  buildNumber: 57,
-  sha256: '03997B30FA12705035F905969C8DCF166A2B6362FBF8ADD64DB6BA25DBC76540',
+  version: '1.0.42',
+  buildNumber: 58,
+  sha256: 'D3343AF7382C4B9E00096B625C4A9D6214C3A28B47405C4A5697E3CD70D07C73',
   packageName: 'com.example.mobile',
 });
 
