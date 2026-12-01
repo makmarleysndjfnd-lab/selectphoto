@@ -1,6 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import { prisma } from './prisma';
-import { validateExternalUrl } from './vaultService';
+import { decryptSecret, validateExternalUrl } from './vaultService';
 import { isExternalServicesDisabled } from '../utils/externalServices';
 
 export const DEFAULT_GEMINI_SEARCH_MODEL = 'gemini-3-flash-preview';
@@ -306,10 +306,21 @@ export async function listAvailableGeminiModels(params: {
 
 export async function getCompanyGeminiMetadata(companyId?: string | null): Promise<{
   geminiModel: string | null;
+  geminiFallbackModel: string | null;
+  hasFallbackKey: boolean;
+  fallbackMaskedKey: string | null;
+  fallbackApiKey: string | null;
   availableModels: string[];
 }> {
   if (!companyId) {
-    return { geminiModel: null, availableModels: [] };
+    return {
+      geminiModel: null,
+      geminiFallbackModel: null,
+      hasFallbackKey: false,
+      fallbackMaskedKey: null,
+      fallbackApiKey: null,
+      availableModels: [],
+    };
   }
 
   const integ = await prisma.companyIntegration.findFirst({
@@ -329,14 +340,45 @@ export async function getCompanyGeminiMetadata(companyId?: string | null): Promi
       : {};
 
   const savedModel = normalizeGeminiModelId(meta.geminiModel);
+  const savedFallbackModel = normalizeGeminiModelId(meta.geminiFallbackModel);
   const availableModels = Array.isArray(meta.detectedGeminiModels)
     ? meta.detectedGeminiModels
         .map((m: unknown) => normalizeGeminiModelId(m))
         .filter(Boolean)
     : [];
 
+  let fallbackApiKey: string | null = null;
+  if (
+    typeof meta.encryptedFallbackApiKey === 'string' &&
+    meta.encryptedFallbackApiKey &&
+    typeof meta.fallbackApiKeyIv === 'string' &&
+    typeof meta.fallbackApiKeyTag === 'string'
+  ) {
+    try {
+      const decrypted = decryptSecret(
+        meta.encryptedFallbackApiKey,
+        meta.fallbackApiKeyIv,
+        meta.fallbackApiKeyTag
+      );
+      if (decrypted && decrypted.trim()) {
+        fallbackApiKey = decrypted.trim();
+      }
+    } catch {
+      fallbackApiKey = null;
+    }
+  }
+
+  const fallbackMaskedKey =
+    typeof meta.fallbackApiKeyMasked === 'string' && meta.fallbackApiKeyMasked.trim()
+      ? meta.fallbackApiKeyMasked.trim()
+      : null;
+
   return {
     geminiModel: savedModel || null,
+    geminiFallbackModel: savedFallbackModel || null,
+    hasFallbackKey: Boolean(fallbackApiKey || fallbackMaskedKey),
+    fallbackMaskedKey,
+    fallbackApiKey,
     availableModels,
   };
 }
@@ -435,4 +477,264 @@ export async function resolveActiveGeminiModel(params: {
     availableModels,
     fromSavedConfig: false,
   };
+}
+
+export type GeminiPlanRole = 'PRIMARY' | 'FALLBACK_MODEL' | 'BACKUP_KEY';
+
+export interface GeminiExecutionStep {
+  apiKey: string;
+  keySource: 'PRIMARY' | 'BACKUP';
+  model: string;
+  planRole: GeminiPlanRole;
+  maskedKey?: string | null;
+}
+
+export interface GeminiAttemptSummary {
+  planRole: GeminiPlanRole;
+  keySource: 'PRIMARY' | 'BACKUP';
+  model: string;
+  success: boolean;
+  httpStatus: number | null;
+  errorReason?: string;
+}
+
+export function isGeminiFailoverableError(err: any): {
+  failover: boolean;
+  reason: 'RATE_LIMIT' | 'UNAVAILABLE' | 'MODEL_NOT_FOUND' | 'TIMEOUT' | null;
+  httpStatus: number | null;
+} {
+  const status = extractGeminiHttpStatus(err);
+  const rawStatus = String(err?.statusText || err?.error?.status || '').toUpperCase();
+  const msg = String(err?.message || '');
+
+  if (
+    status === 429 ||
+    rawStatus === 'RESOURCE_EXHAUSTED' ||
+    /RESOURCE_EXHAUSTED|too many requests|rate.?limit|quota exceeded/i.test(msg)
+  ) {
+    return { failover: true, reason: 'RATE_LIMIT', httpStatus: 429 };
+  }
+
+  if (
+    status === 503 ||
+    status === 502 ||
+    status === 504 ||
+    rawStatus === 'UNAVAILABLE' ||
+    /UNAVAILABLE|high demand|overloaded|service unavailable/i.test(msg)
+  ) {
+    return {
+      failover: true,
+      reason: 'UNAVAILABLE',
+      httpStatus: status && [502, 503, 504].includes(status) ? status : 503,
+    };
+  }
+
+  if (isGeminiModelNotFoundError(err)) {
+    return { failover: true, reason: 'MODEL_NOT_FOUND', httpStatus: 404 };
+  }
+
+  if (
+    err?.name === 'AbortError' ||
+    err?.name === 'TimeoutError' ||
+    /timeout|timed out|ETIMEDOUT|ECONNRESET|AbortError/i.test(msg)
+  ) {
+    return { failover: true, reason: 'TIMEOUT', httpStatus: status || 504 };
+  }
+
+  return { failover: false, reason: null, httpStatus: status };
+}
+
+function pickDistinctFlashCandidate(
+  primaryModel: string,
+  fallbackModel: string | null,
+  detectedModels: string[]
+): string | null {
+  const excluded = new Set([primaryModel, fallbackModel].filter(Boolean));
+  const pool = [...detectedModels, ...GEMINI_FALLBACK_CANDIDATES]
+    .map((m) => normalizeGeminiModelId(m))
+    .filter(Boolean);
+
+  for (const candidate of pool) {
+    if (!excluded.has(candidate) && candidate.toLowerCase().includes('flash')) {
+      return candidate;
+    }
+  }
+  for (const candidate of pool) {
+    if (!excluded.has(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export function buildGeminiExecutionPlan(params: {
+  primaryApiKey: string;
+  primaryMaskedKey?: string | null;
+  primaryModel: string;
+  fallbackModel?: string | null;
+  backupApiKey?: string | null;
+  backupMaskedKey?: string | null;
+  detectedModels?: string[];
+}): GeminiExecutionStep[] {
+  const primaryKey = String(params.primaryApiKey || '').trim();
+  const primaryModel = normalizeGeminiModelId(params.primaryModel) || DEFAULT_GEMINI_SEARCH_MODEL;
+  const fallbackModel = normalizeGeminiModelId(params.fallbackModel) || null;
+  const backupKey = String(params.backupApiKey || '').trim() || null;
+  const detectedModels = Array.isArray(params.detectedModels) ? params.detectedModels : [];
+
+  const rawSteps: GeminiExecutionStep[] = [];
+
+  if (primaryKey) {
+    // Nível 1: Chave Principal + Modelo A
+    rawSteps.push({
+      apiKey: primaryKey,
+      keySource: 'PRIMARY',
+      model: primaryModel,
+      planRole: 'PRIMARY',
+      maskedKey: params.primaryMaskedKey || null,
+    });
+
+    // Nível 2: Chave Principal + Modelo B (Failover configurado)
+    if (fallbackModel && fallbackModel !== primaryModel) {
+      rawSteps.push({
+        apiKey: primaryKey,
+        keySource: 'PRIMARY',
+        model: fallbackModel,
+        planRole: 'FALLBACK_MODEL',
+        maskedKey: params.primaryMaskedKey || null,
+      });
+    }
+
+    // Nível 3: Chave Principal + no máximo 1 modelo Flash alternativo distinto
+    const altFlash = pickDistinctFlashCandidate(primaryModel, fallbackModel, detectedModels);
+    if (altFlash) {
+      rawSteps.push({
+        apiKey: primaryKey,
+        keySource: 'PRIMARY',
+        model: altFlash,
+        planRole: 'FALLBACK_MODEL',
+        maskedKey: params.primaryMaskedKey || null,
+      });
+    }
+  }
+
+  // Nível 4: Chave Espelho (Backup) + Modelo A -> Modelo B
+  if (backupKey && backupKey !== primaryKey) {
+    rawSteps.push({
+      apiKey: backupKey,
+      keySource: 'BACKUP',
+      model: primaryModel,
+      planRole: 'BACKUP_KEY',
+      maskedKey: params.backupMaskedKey || null,
+    });
+    if (fallbackModel && fallbackModel !== primaryModel) {
+      rawSteps.push({
+        apiKey: backupKey,
+        keySource: 'BACKUP',
+        model: fallbackModel,
+        planRole: 'BACKUP_KEY',
+        maskedKey: params.backupMaskedKey || null,
+      });
+    }
+  }
+
+  const seen = new Set<string>();
+  const deduped: GeminiExecutionStep[] = [];
+  for (const step of rawSteps) {
+    const sig = `${step.apiKey}::${step.model}`;
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    deduped.push(step);
+  }
+  return deduped;
+}
+
+export async function executeGeminiPlanWithFailover<T>(params: {
+  plan: GeminiExecutionStep[];
+  executeStep: (step: GeminiExecutionStep, stepIndex: number) => Promise<T>;
+  onFailoverDelayMs?: number;
+}): Promise<{
+  result: T;
+  usedStep: GeminiExecutionStep;
+  failoverUsed: boolean;
+  failoverReason: string | null;
+  attempts: GeminiAttemptSummary[];
+  attemptedModels: string[];
+}> {
+  const {
+    plan,
+    executeStep,
+    onFailoverDelayMs = process.env.NODE_ENV === 'test' ? 5 : 400,
+  } = params;
+
+  if (!Array.isArray(plan) || plan.length === 0) {
+    throw new Error('Nenhum plano de execução Gemini disponível.');
+  }
+
+  const attempts: GeminiAttemptSummary[] = [];
+  const attemptedModels: string[] = [];
+  let firstFailReason: string | null = null;
+  let lastError: any = null;
+
+  for (let i = 0; i < plan.length; i++) {
+    const step = plan[i];
+    if (!attemptedModels.includes(step.model)) {
+      attemptedModels.push(step.model);
+    }
+
+    try {
+      const result = await executeStep(step, i);
+      attempts.push({
+        planRole: step.planRole,
+        keySource: step.keySource,
+        model: step.model,
+        success: true,
+        httpStatus: 200,
+      });
+      return {
+        result,
+        usedStep: step,
+        failoverUsed: i > 0 || step.planRole !== 'PRIMARY',
+        failoverReason: i > 0 ? firstFailReason : null,
+        attempts,
+        attemptedModels,
+      };
+    } catch (err: any) {
+      lastError = err;
+      const failInfo = isGeminiFailoverableError(err);
+      if (!firstFailReason && failInfo.reason) {
+        firstFailReason = `${failInfo.reason} (${step.model})`;
+      }
+      attempts.push({
+        planRole: step.planRole,
+        keySource: step.keySource,
+        model: step.model,
+        success: false,
+        httpStatus: failInfo.httpStatus,
+        errorReason: failInfo.reason || String(err?.message || 'ERROR').slice(0, 140),
+      });
+
+      const hasNext = i < plan.length - 1;
+      if (!failInfo.failover || !hasNext) {
+        break;
+      }
+
+      if (
+        (failInfo.reason === 'RATE_LIMIT' || failInfo.reason === 'UNAVAILABLE') &&
+        onFailoverDelayMs > 0
+      ) {
+        await new Promise((r) => setTimeout(r, onFailoverDelayMs));
+      }
+    }
+  }
+
+  const finalErr: any =
+    lastError instanceof Error ? lastError : new Error(String(lastError || 'Falha Gemini'));
+  finalErr.attemptedModels = attemptedModels;
+  finalErr.attemptsSummary = attempts;
+  finalErr.failoverReason = firstFailReason;
+  finalErr.failoverUsed = attempts.length > 1;
+  finalErr.httpStatus =
+    attempts[attempts.length - 1]?.httpStatus ?? extractGeminiHttpStatus(finalErr) ?? 429;
+  throw finalErr;
 }

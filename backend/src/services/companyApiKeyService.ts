@@ -10,8 +10,11 @@ import {
 } from './vaultService';
 import {
   DEFAULT_GEMINI_SEARCH_MODEL,
+  GeminiAttemptSummary,
   GeminiModelDescriptor,
+  buildGeminiExecutionPlan,
   createGoogleGenAiClient,
+  executeGeminiPlanWithFailover,
   extractGeminiHttpStatus,
   getCompanyGeminiMetadata,
   getGeminiClientOverrideForTests,
@@ -133,6 +136,9 @@ export async function setExclusiveCompanyGeminiKey(params: {
   companyId: string;
   apiKey?: string | null;
   geminiModel?: string | null;
+  geminiFallbackModel?: string | null;
+  fallbackApiKey?: string | null;
+  clearFallbackKey?: boolean;
   removeKey?: boolean;
   actorUserId: string;
   actorName: string;
@@ -142,6 +148,9 @@ export async function setExclusiveCompanyGeminiKey(params: {
     companyId,
     apiKey,
     geminiModel,
+    geminiFallbackModel,
+    fallbackApiKey,
+    clearFallbackKey = false,
     removeKey = false,
     actorUserId,
     actorName,
@@ -151,6 +160,16 @@ export async function setExclusiveCompanyGeminiKey(params: {
   const hasModelParam = geminiModel !== undefined;
   const normalizedModel =
     typeof geminiModel === 'string' ? normalizeGeminiModelId(geminiModel) : '';
+  const hasFallbackModelParam = geminiFallbackModel !== undefined;
+  const normalizedFallbackModel =
+    typeof geminiFallbackModel === 'string'
+      ? normalizeGeminiModelId(geminiFallbackModel)
+      : '';
+  const trimmedFallbackKey =
+    typeof fallbackApiKey === 'string' ? fallbackApiKey.trim() : '';
+  const hasFallbackKeyParam = trimmedFallbackKey.length > 0;
+  const hasAnyFallbackPatch =
+    hasFallbackModelParam || hasFallbackKeyParam || clearFallbackKey === true;
 
   const existingInteg = await prisma.companyIntegration.findUnique({
     where: {
@@ -182,10 +201,10 @@ export async function setExclusiveCompanyGeminiKey(params: {
         existingInteg.secretTag)
   );
 
-  // Remoção explícita da chave (ou chamada legada com apiKey null/vazia sem atualização de modelo)
+  // Remoção explícita da chave (ou chamada legada com apiKey null/vazia sem atualização parcial válida)
   const shouldRemove =
     removeKey === true ||
-    (!trimmed && (!hasModelParam || !hasExistingKey));
+    (!trimmed && (!hasExistingKey || (!hasModelParam && !hasAnyFallbackPatch)));
 
   if (shouldRemove) {
     await prisma.company.update({
@@ -226,6 +245,9 @@ export async function setExclusiveCompanyGeminiKey(params: {
       configured: false,
       maskedKey: null,
       geminiModel: null,
+      geminiFallbackModel: null,
+      hasFallbackKey: false,
+      fallbackMaskedKey: null,
       connectionStatus: 'UNCONFIGURED',
     };
   }
@@ -242,6 +264,25 @@ export async function setExclusiveCompanyGeminiKey(params: {
     } else {
       delete mergedMeta.geminiModel;
     }
+  }
+  if (hasFallbackModelParam) {
+    if (normalizedFallbackModel) {
+      mergedMeta.geminiFallbackModel = normalizedFallbackModel;
+    } else {
+      delete mergedMeta.geminiFallbackModel;
+    }
+  }
+  if (clearFallbackKey === true) {
+    delete mergedMeta.encryptedFallbackApiKey;
+    delete mergedMeta.fallbackApiKeyIv;
+    delete mergedMeta.fallbackApiKeyTag;
+    delete mergedMeta.fallbackApiKeyMasked;
+  } else if (hasFallbackKeyParam) {
+    const fallbackCipher = encryptSecret(trimmedFallbackKey);
+    mergedMeta.encryptedFallbackApiKey = fallbackCipher.encryptedSecret;
+    mergedMeta.fallbackApiKeyIv = fallbackCipher.secretIv;
+    mergedMeta.fallbackApiKeyTag = fallbackCipher.secretTag;
+    mergedMeta.fallbackApiKeyMasked = formatTailMask(trimmedFallbackKey)!;
   }
 
   let cipher: { encryptedSecret: string; secretIv: string; secretTag: string };
@@ -312,6 +353,15 @@ export async function setExclusiveCompanyGeminiKey(params: {
     },
   });
 
+  const hasFallbackKey = Boolean(
+    mergedMeta.encryptedFallbackApiKey &&
+      mergedMeta.fallbackApiKeyIv &&
+      mergedMeta.fallbackApiKeyTag
+  );
+  const fallbackMaskedKey = mergedMeta.fallbackApiKeyMasked
+    ? String(mergedMeta.fallbackApiKeyMasked)
+    : null;
+
   await recordOperationalAuditEvent({
     companyId,
     category: 'INTEGRATION',
@@ -319,16 +369,23 @@ export async function setExclusiveCompanyGeminiKey(params: {
     entityType: 'COMPANY_API_KEY',
     entityReference: `GEMINI:${companyId}`,
     entityId: companyId,
-    previousValues: { geminiModel: prevMeta.geminiModel || null },
+    previousValues: {
+      geminiModel: prevMeta.geminiModel || null,
+      geminiFallbackModel: prevMeta.geminiFallbackModel || null,
+      hasFallbackKey: Boolean(prevMeta.fallbackApiKeyMasked),
+    },
     newValues: {
       configured: true,
       maskedKey: masked,
       geminiModel: mergedMeta.geminiModel || null,
+      geminiFallbackModel: mergedMeta.geminiFallbackModel || null,
+      hasFallbackKey,
+      fallbackMaskedKey,
       scope: 'EXCLUSIVE_OWN_KEY',
     },
     reason: trimmed
       ? 'Configuração de chave Gemini exclusiva da empresa pelo SuperAdmin'
-      : 'Atualização do modelo Gemini da empresa pelo SuperAdmin',
+      : 'Atualização de modelo/failover Gemini da empresa pelo SuperAdmin',
     authorUserId: actorUserId,
     authorName: actorName,
     authorRole: 'SUPER_ADMIN',
@@ -339,6 +396,11 @@ export async function setExclusiveCompanyGeminiKey(params: {
     configured: true,
     maskedKey: masked,
     geminiModel: mergedMeta.geminiModel ? String(mergedMeta.geminiModel) : null,
+    geminiFallbackModel: mergedMeta.geminiFallbackModel
+      ? String(mergedMeta.geminiFallbackModel)
+      : null,
+    hasFallbackKey,
+    fallbackMaskedKey,
     connectionStatus: trimmed
       ? 'PENDING'
       : existingCompany?.geminiConnectionStatus || 'PENDING',
@@ -666,6 +728,9 @@ export async function listCompanyGeminiModels(companyId: string): Promise<{
   configured: boolean;
   activeModel: string | null;
   recommendedModel: string | null;
+  fallbackModel: string | null;
+  hasFallbackKey: boolean;
+  fallbackMaskedKey: string | null;
   models: GeminiModelDescriptor[];
 }> {
   const resolved = await resolveExclusiveCompanyGeminiKey(companyId, { rethrowVaultError: true });
@@ -676,6 +741,9 @@ export async function listCompanyGeminiModels(companyId: string): Promise<{
       configured: false,
       activeModel: meta.geminiModel,
       recommendedModel: null,
+      fallbackModel: meta.geminiFallbackModel,
+      hasFallbackKey: meta.hasFallbackKey,
+      fallbackMaskedKey: meta.fallbackMaskedKey,
       models: [],
     };
   }
@@ -695,6 +763,9 @@ export async function listCompanyGeminiModels(companyId: string): Promise<{
     configured: true,
     activeModel: meta.geminiModel || recommendedModel,
     recommendedModel,
+    fallbackModel: meta.geminiFallbackModel,
+    hasFallbackKey: meta.hasFallbackKey,
+    fallbackMaskedKey: meta.fallbackMaskedKey,
     models,
   };
 }
@@ -715,12 +786,19 @@ export async function testCompanyGeminiConnection(params: {
       maskedKey: null,
       activeModel: null,
       model: null,
+      fallbackModel: null,
+      hasFallbackKey: false,
+      fallbackMaskedKey: null,
+      usedFailover: false,
+      failoverReason: null,
+      attemptsSummary: [],
       availableModels: [],
       status: 'UNCONFIGURED',
       message: 'Nenhuma chave Gemini exclusiva configurada para esta empresa.',
     };
   }
 
+  const savedMeta = await getCompanyGeminiMetadata(companyId);
   const now = new Date();
   let success = false;
   let message = '';
@@ -732,6 +810,9 @@ export async function testCompanyGeminiConnection(params: {
   let totalTokens = 0;
   let activeModel: string | null = null;
   let autoSwitchedFrom: string | null = null;
+  let usedFailover = false;
+  let failoverReason: string | null = null;
+  let attemptsSummary: GeminiAttemptSummary[] = [];
   let availableModels: GeminiModelDescriptor[] = [];
   const started = Date.now();
 
@@ -739,7 +820,6 @@ export async function testCompanyGeminiConnection(params: {
 
   if (isExternalServicesDisabled() && !hasTestOverride) {
     const trimmedKey = resolved.key.trim();
-    const savedMeta = await getCompanyGeminiMetadata(companyId);
     activeModel = savedMeta.geminiModel || DEFAULT_GEMINI_SEARCH_MODEL;
     availableModels = [
       {
@@ -758,14 +838,43 @@ export async function testCompanyGeminiConnection(params: {
       rateLimited = true;
       httpStatus = 429;
       message = 'Limite ou cota da API Gemini atingido (HTTP 429).';
+      attemptsSummary = [
+        {
+          planRole: 'PRIMARY',
+          keySource: 'PRIMARY',
+          model: activeModel,
+          success: false,
+          httpStatus: 429,
+          errorReason: 'RATE_LIMIT',
+        },
+      ];
     } else if (looksInvalid) {
       success = false;
       httpStatus = 401;
       message = 'Formato de chave Gemini inválido para autenticação.';
+      attemptsSummary = [
+        {
+          planRole: 'PRIMARY',
+          keySource: 'PRIMARY',
+          model: activeModel,
+          success: false,
+          httpStatus: 401,
+          errorReason: 'INVALID_KEY',
+        },
+      ];
     } else {
       success = true;
       httpStatus = 200;
       message = `Chave Gemini da empresa validada com sucesso no modelo ${activeModel} (modo seguro de teste).`;
+      attemptsSummary = [
+        {
+          planRole: 'PRIMARY',
+          keySource: 'PRIMARY',
+          model: activeModel,
+          success: true,
+          httpStatus: 200,
+        },
+      ];
     }
     latencyMs = Date.now() - started;
   } else {
@@ -777,20 +886,17 @@ export async function testCompanyGeminiConnection(params: {
         }
       }
 
-      const ai = createGoogleGenAiClient(resolved.key);
+      const primaryAi = createGoogleGenAiClient(resolved.key);
       const resolution = await resolveActiveGeminiModel({
         companyId,
         apiKey: resolved.key,
-        aiClient: ai,
+        aiClient: primaryAi,
       });
       availableModels = resolution.availableModels;
 
-      const triedModels: string[] = [];
-      let queue = [...resolution.candidates];
-      let lastErr: any = null;
-      let discoveryExecuted = availableModels.length > 0;
-
-      const pingModel = async (candidateModel: string) => {
+      const pingWithKey = async (apiKeyToUse: string, candidateModel: string) => {
+        const client =
+          apiKeyToUse === resolved.key ? primaryAi : createGoogleGenAiClient(apiKeyToUse);
         let timer: NodeJS.Timeout | null = null;
         try {
           const timeoutPromise = new Promise<never>((_, reject) => {
@@ -803,7 +909,7 @@ export async function testCompanyGeminiConnection(params: {
 
           const callWithoutThinkingIfRejected = async () => {
             try {
-              return await ai.models.generateContent({
+              return await client.models.generateContent({
                 model: candidateModel,
                 contents: 'Responda apenas OK',
                 config: {
@@ -819,7 +925,7 @@ export async function testCompanyGeminiConnection(params: {
                 extractHttpStatusFromError(cfgErr) === 400 &&
                 /thinking/i.test(cfgMsg)
               ) {
-                return await ai.models.generateContent({
+                return await client.models.generateContent({
                   model: candidateModel,
                   contents: 'Responda apenas OK',
                   config: { maxOutputTokens: 32, temperature: 0 },
@@ -835,74 +941,97 @@ export async function testCompanyGeminiConnection(params: {
         }
       };
 
-      let finalResp: any = null;
-      while (queue.length > 0) {
-        const candidate = queue.shift()!;
-        if (!candidate || triedModels.includes(candidate)) continue;
-        triedModels.push(candidate);
+      const initialPlan = buildGeminiExecutionPlan({
+        primaryApiKey: resolved.key,
+        primaryMaskedKey: resolved.maskedKey,
+        primaryModel: resolution.model,
+        fallbackModel: savedMeta.geminiFallbackModel,
+        backupApiKey: savedMeta.fallbackApiKey,
+        backupMaskedKey: savedMeta.fallbackMaskedKey,
+        detectedModels:
+          availableModels.length > 0
+            ? availableModels.map((m) => m.id)
+            : savedMeta.availableModels,
+      });
 
-        try {
-          finalResp = await pingModel(candidate);
-          activeModel = candidate;
-          if (triedModels.length > 1) {
-            autoSwitchedFrom = triedModels[0];
+      let execResult: Awaited<ReturnType<typeof executeGeminiPlanWithFailover<any>>>;
+      try {
+        execResult = await executeGeminiPlanWithFailover({
+          plan: initialPlan,
+          executeStep: (step) => pingWithKey(step.apiKey, step.model),
+        });
+      } catch (firstErr: any) {
+        if (isGeminiModelNotFoundError(firstErr) && availableModels.length === 0) {
+          try {
+            availableModels = await listAvailableGeminiModels({
+              apiKey: resolved.key,
+              aiClient: primaryAi,
+            });
+          } catch {
+            availableModels = [];
           }
-          break;
-        } catch (err: any) {
-          lastErr = err;
-          if (!isGeminiModelNotFoundError(err)) {
-            throw err;
-          }
-
-          // Recebeu HTTP 404 / NOT_FOUND -> descobre modelos reais da chave se ainda não consultou
-          if (!discoveryExecuted) {
-            discoveryExecuted = true;
-            try {
-              availableModels = await listAvailableGeminiModels({
-                apiKey: resolved.key,
-                aiClient: ai,
+          if (availableModels.length > 0) {
+            const refreshedPlan = buildGeminiExecutionPlan({
+              primaryApiKey: resolved.key,
+              primaryMaskedKey: resolved.maskedKey,
+              primaryModel: availableModels[0].id,
+              fallbackModel: savedMeta.geminiFallbackModel,
+              backupApiKey: savedMeta.fallbackApiKey,
+              backupMaskedKey: savedMeta.fallbackMaskedKey,
+              detectedModels: availableModels.map((m) => m.id),
+            }).filter((s) => s.model !== initialPlan[0]?.model || s.keySource !== 'PRIMARY');
+            if (refreshedPlan.length > 0) {
+              execResult = await executeGeminiPlanWithFailover({
+                plan: refreshedPlan,
+                executeStep: (step) => pingWithKey(step.apiKey, step.model),
               });
-              for (const discovered of availableModels) {
-                if (!triedModels.includes(discovered.id) && !queue.includes(discovered.id)) {
-                  queue.unshift(discovered.id);
-                }
-              }
-              // Reordena mantendo os recém-descobertos por prioridade no topo
-              const discoveredIds = availableModels
-                .map((d) => d.id)
-                .filter((id) => !triedModels.includes(id));
-              const remainingFallbacks = queue.filter((id) => !discoveredIds.includes(id) && !triedModels.includes(id));
-              queue = [...discoveredIds, ...remainingFallbacks];
-            } catch {
-              // segue com a fila residual de fallback
+            } else {
+              throw firstErr;
             }
+          } else {
+            throw firstErr;
           }
+        } else {
+          throw firstErr;
         }
       }
 
-      if (!finalResp || !activeModel) {
-        throw lastErr || new Error('Nenhum modelo Gemini compatível disponível para esta chave.');
+      const finalResp = execResult.result;
+      activeModel = execResult.usedStep.model;
+      usedFailover = execResult.failoverUsed;
+      failoverReason = execResult.failoverReason;
+      attemptsSummary = execResult.attempts;
+      if (execResult.attempts.length > 1 && execResult.attempts[0].model !== activeModel) {
+        autoSwitchedFrom = execResult.attempts[0].model;
       }
 
-      if (!discoveryExecuted) {
+      if (availableModels.length === 0) {
         try {
           availableModels = await listAvailableGeminiModels({
             apiKey: resolved.key,
-            aiClient: ai,
+            aiClient: primaryAi,
           });
         } catch {
           availableModels = [];
         }
       }
 
-      await persistCompanyGeminiModel(companyId, activeModel, availableModels);
+      if (execResult.usedStep.keySource === 'PRIMARY') {
+        await persistCompanyGeminiModel(companyId, activeModel, availableModels);
+      }
 
       latencyMs = Date.now() - started;
       httpStatus = 200;
       success = true;
-      message = autoSwitchedFrom
-        ? `Modelo "${autoSwitchedFrom}" indisponível (404). Conexão migrada e autenticada com sucesso em "${activeModel}".`
-        : `Conexão com Google Gemini (${activeModel}) autenticada com sucesso.`;
+      if (execResult.usedStep.keySource === 'BACKUP') {
+        message = `Conexão autenticada via Chave Espelho (Backup) no modelo "${activeModel}" após falha na chave principal.`;
+      } else if (autoSwitchedFrom) {
+        message = failoverReason?.startsWith('MODEL_NOT_FOUND')
+          ? `Modelo "${autoSwitchedFrom}" indisponível (404). Conexão migrada e autenticada com sucesso em "${activeModel}".`
+          : `Conexão autenticada via failover no modelo "${activeModel}" (após falha em "${autoSwitchedFrom}").`;
+      } else {
+        message = `Conexão com Google Gemini (${activeModel}) autenticada com sucesso.`;
+      }
 
       const um = finalResp?.usageMetadata;
       if (um) {
@@ -915,6 +1044,11 @@ export async function testCompanyGeminiConnection(params: {
       }
     } catch (err: any) {
       latencyMs = Date.now() - started;
+      if (Array.isArray(err?.attemptsSummary)) {
+        attemptsSummary = err.attemptsSummary;
+      }
+      failoverReason = err?.failoverReason || null;
+      usedFailover = attemptsSummary.length > 1;
       const errStatus = extractHttpStatusFromError(err);
       httpStatus = errStatus;
       const safeErr = sanitizeProviderError(err?.message || 'Timeout ou erro de rede', resolved.key);
@@ -974,6 +1108,10 @@ export async function testCompanyGeminiConnection(params: {
       status: statusStr,
       maskedKey: resolved.maskedKey,
       activeModel,
+      fallbackModel: savedMeta.geminiFallbackModel,
+      hasFallbackKey: savedMeta.hasFallbackKey,
+      usedFailover,
+      failoverReason,
       autoSwitchedFrom,
       latencyMs,
       httpStatus,
@@ -991,6 +1129,12 @@ export async function testCompanyGeminiConnection(params: {
     maskedKey: resolved.maskedKey,
     activeModel,
     model: activeModel,
+    fallbackModel: savedMeta.geminiFallbackModel,
+    hasFallbackKey: savedMeta.hasFallbackKey,
+    fallbackMaskedKey: savedMeta.fallbackMaskedKey,
+    usedFailover,
+    failoverReason,
+    attemptsSummary,
     autoSwitchedFrom,
     availableModels: availableModels.map((m) => m.id),
     models: availableModels,

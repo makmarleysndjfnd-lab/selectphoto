@@ -11,14 +11,19 @@ import {
 } from '../services/integrationResolver';
 import { resolveExclusiveCompanyGeminiKey } from '../services/companyApiKeyService';
 import {
+  buildGeminiExecutionPlan,
   createGoogleGenAiClient,
+  executeGeminiPlanWithFailover,
+  getCompanyGeminiMetadata,
   getGeminiClientOverrideForTests,
+  isGeminiFailoverableError,
   isGeminiModelNotFoundError,
   listAvailableGeminiModels,
   persistCompanyGeminiModel,
   resolveActiveGeminiModel,
   GeminiModelDescriptor,
 } from '../services/geminiModelService';
+import { hasFreeWebSearchOverrideForTests } from '../services/freeWebSearchService';
 import { recordCompanyApiUsageLog } from '../services/apiUsageService';
 import {
   getCompanyEventSearchConfig,
@@ -32,12 +37,15 @@ import {
 import {
   GenerativeAiModelsLike,
   EventSearchExtractionError,
+  HybridGeminiRunner,
   extractCleanJsonPayload,
   computeInclusiveDurationDays,
   applyDeterministicEventFilter,
   normalizeCanonicalCityInfo,
   sanitizeCachedCityPayload,
   sanitizeCachedStateRadarPayload,
+  runHybridCityEventSearch,
+  runHybridStateRadarSearch,
   runTwoStepCityEventSearch,
   runTwoStepStateRadarSearch,
   DEFAULT_GEMINI_SEARCH_MODEL,
@@ -99,64 +107,142 @@ function resolveAiClientFactory(): ((apiKey: string) => GenerativeAiModelsLike) 
   return testAiClientOverride || getGeminiClientOverrideForTests();
 }
 
-async function executeGeminiPipelineWithModelFallback<T>(params: {
+async function createCompanyGeminiRunner(params: {
   companyId?: string | null;
-  apiKey: string;
-  aiClient: GenerativeAiModelsLike;
-  executor: (model: string) => Promise<T>;
-}): Promise<T> {
-  const { companyId, apiKey, aiClient, executor } = params;
-  const resolution = await resolveActiveGeminiModel({
-    companyId,
-    apiKey,
-    aiClient: aiClient as any,
-  });
+  primaryApiKey: string;
+  overrideFactory: ((apiKey: string) => GenerativeAiModelsLike) | null;
+}): Promise<HybridGeminiRunner> {
+  const { companyId, primaryApiKey, overrideFactory } = params;
+  const primaryClient = createGoogleGenAiClient(primaryApiKey, overrideFactory);
+  const [savedMeta, resolution] = await Promise.all([
+    getCompanyGeminiMetadata(companyId),
+    resolveActiveGeminiModel({
+      companyId,
+      apiKey: primaryApiKey,
+      aiClient: primaryClient as any,
+    }),
+  ]);
 
-  let queue = [...resolution.candidates];
   let availableModels: GeminiModelDescriptor[] = [...resolution.availableModels];
   let discoveryExecuted = availableModels.length > 0;
-  const tried: string[] = [];
-  let lastErr: any = null;
 
-  while (queue.length > 0) {
-    const candidate = queue.shift()!;
-    if (!candidate || tried.includes(candidate)) continue;
-    tried.push(candidate);
+  return async function runWithFailover<T>(
+    work: (aiClient: GenerativeAiModelsLike, model: string) => Promise<T>
+  ) {
+    const initialPlan = buildGeminiExecutionPlan({
+      primaryApiKey,
+      primaryModel: resolution.model,
+      fallbackModel: savedMeta.geminiFallbackModel,
+      backupApiKey: savedMeta.fallbackApiKey,
+      detectedModels:
+        availableModels.length > 0
+          ? availableModels.map((m) => m.id)
+          : savedMeta.availableModels,
+    });
+
+    const invokeStep = async (stepKey: string, stepModel: string) => {
+      const client =
+        stepKey === primaryApiKey
+          ? (primaryClient as GenerativeAiModelsLike)
+          : createGoogleGenAiClient(stepKey, overrideFactory);
+      return await work(client, stepModel);
+    };
 
     try {
-      const output = await executor(candidate);
-      if (companyId && (!resolution.fromSavedConfig || tried.length > 1)) {
-        await persistCompanyGeminiModel(companyId, candidate, availableModels).catch(() => {});
-      }
-      return output;
-    } catch (err: any) {
-      lastErr = err;
-      if (!isGeminiModelNotFoundError(err)) {
-        throw err;
+      const exec = await executeGeminiPlanWithFailover({
+        plan: initialPlan,
+        executeStep: (step) => invokeStep(step.apiKey, step.model),
+      });
+
+      if (
+        companyId &&
+        exec.usedStep.keySource === 'PRIMARY' &&
+        (!resolution.fromSavedConfig || exec.usedStep.model !== resolution.model)
+      ) {
+        await persistCompanyGeminiModel(
+          companyId,
+          exec.usedStep.model,
+          availableModels
+        ).catch(() => {});
       }
 
-      if (!discoveryExecuted) {
+      return {
+        result: exec.result,
+        model: exec.usedStep.model,
+        planRole: exec.usedStep.planRole,
+        failoverUsed: exec.failoverUsed,
+        failoverReason: exec.failoverReason,
+        attempts: exec.attempts,
+      };
+    } catch (err: any) {
+      if (isGeminiModelNotFoundError(err) && !discoveryExecuted) {
         discoveryExecuted = true;
         try {
           availableModels = await listAvailableGeminiModels({
-            apiKey,
-            aiClient: aiClient as any,
+            apiKey: primaryApiKey,
+            aiClient: primaryClient as any,
           });
-          const discoveredIds = availableModels
-            .map((d) => d.id)
-            .filter((id) => !tried.includes(id));
-          const remaining = queue.filter(
-            (id) => !discoveredIds.includes(id) && !tried.includes(id)
-          );
-          queue = [...discoveredIds, ...remaining];
         } catch {
-          // Mantém candidatos residuais de fallback
+          availableModels = [];
+        }
+
+        if (availableModels.length > 0) {
+          const alreadyTriedPairs = new Set(
+            initialPlan.map((s) => `${s.apiKey}::${s.model}`)
+          );
+          const refreshedPlan = buildGeminiExecutionPlan({
+            primaryApiKey,
+            primaryModel: availableModels[0].id,
+            fallbackModel: savedMeta.geminiFallbackModel,
+            backupApiKey: savedMeta.fallbackApiKey,
+            detectedModels: availableModels.map((m) => m.id),
+          }).filter((s) => !alreadyTriedPairs.has(`${s.apiKey}::${s.model}`));
+
+          if (refreshedPlan.length > 0) {
+            const exec2 = await executeGeminiPlanWithFailover({
+              plan: refreshedPlan,
+              executeStep: (step) => invokeStep(step.apiKey, step.model),
+            });
+
+            if (companyId && exec2.usedStep.keySource === 'PRIMARY') {
+              await persistCompanyGeminiModel(
+                companyId,
+                exec2.usedStep.model,
+                availableModels
+              ).catch(() => {});
+            }
+
+            return {
+              result: exec2.result,
+              model: exec2.usedStep.model,
+              planRole: exec2.usedStep.planRole,
+              failoverUsed: true,
+              failoverReason: err?.failoverReason || 'MODEL_NOT_FOUND',
+              attempts: [
+                ...(Array.isArray(err?.attemptsSummary) ? err.attemptsSummary : []),
+                ...exec2.attempts,
+              ],
+            };
+          }
         }
       }
+      throw err;
     }
-  }
+  };
+}
 
-  throw lastErr || new Error('Nenhum modelo Gemini compatível disponível para executar a pesquisa.');
+function formatExternalRateLimitPayload(err: any, fallbackMessage: string) {
+  const attemptedModels = Array.isArray(err?.attemptedModels) ? err.attemptedModels : [];
+  const attemptsSummary = Array.isArray(err?.attemptsSummary) ? err.attemptsSummary : [];
+  const failoverReason = err?.failoverReason || null;
+  return {
+    error: fallbackMessage,
+    errorCode: 'GEMINI_PROVIDER_RATE_LIMIT',
+    limitType: 'EXTERNAL_PROVIDER_RATE_LIMIT',
+    attemptedModels,
+    attemptsSummary,
+    failoverReason,
+  };
 }
 
 // Helper to robustly extract clean JSON from AI responses (even with conversational wrappers)
@@ -396,8 +482,14 @@ router.post('/search', authenticateToken, async (req: AuthRequest, res: Response
     }
 
     const rateKey = `${req.user?.id || 'unknown'}_${companyId || 'global'}`;
-    if (!checkAiRateLimit(rateKey, 60)) {
-      res.status(429).json({ error: 'Limite de consultas de IA por hora excedido. Aguarde antes de tentar novamente.' });
+    if (!checkAiRateLimit(rateKey, 120)) {
+      res.status(429).json({
+        error:
+          'Limite interno de consultas de IA por hora atingido para sua conta. Aguarde antes de tentar novamente.',
+        errorCode: 'COMPANY_INTERNAL_QUOTA_EXCEEDED',
+        limitType: 'HOURLY_USER_RATE_LIMIT',
+        limitCalls: 120,
+      });
       return;
     }
 
@@ -513,7 +605,10 @@ router.post('/search', authenticateToken, async (req: AuthRequest, res: Response
       if (!reservation.allowed) {
         return res.status(429).json({
           error: reservation.message,
+          errorCode: 'COMPANY_INTERNAL_QUOTA_EXCEEDED',
           limitType: reservation.limitType,
+          usedCalls: reservation.currentUnits ?? null,
+          limitCalls: reservation.unitsLimit ?? null,
           currentUnits: reservation.currentUnits,
           unitsLimit: reservation.unitsLimit,
           currentSpentCents: reservation.currentSpentCents,
@@ -703,7 +798,7 @@ router.post('/search', authenticateToken, async (req: AuthRequest, res: Response
         fetchedAt,
         searchMeta: {
           model: DEFAULT_GEMINI_SEARCH_MODEL,
-          pipelineVersion: 'v2-two-step-grounded',
+          pipelineVersion: 'v3-hybrid-free-rss',
           referenceDateBrt: mockDates.todayBrt,
           windowEndDateBrt: mockDates.windowEndBrt,
           horizonDays: searchConfig.horizonDays,
@@ -712,6 +807,13 @@ router.post('/search', authenticateToken, async (req: AuthRequest, res: Response
           groundingSourcesCount: 0,
           groundingSources: [],
           diagnostics: mockFiltered.diagnostics,
+          searchEngine: 'FREE_RSS_HYBRID',
+          webSourcesCount: 0,
+          usedModel: DEFAULT_GEMINI_SEARCH_MODEL,
+          usedPlan: 'PRIMARY',
+          failoverUsed: false,
+          failoverReason: null,
+          attemptsCount: 1,
           tokens: {
             step1Prompt: 0,
             step1Output: 0,
@@ -746,13 +848,26 @@ router.post('/search', authenticateToken, async (req: AuthRequest, res: Response
     const currentResId = reservationId;
 
     try {
-      const pipelineOut = await executeGeminiPipelineWithModelFallback({
+      const runWithFailover = await createCompanyGeminiRunner({
         companyId,
-        apiKey: resolvedApiKey,
-        aiClient: activeAiClient,
-        executor: (model) =>
+        primaryApiKey: resolvedApiKey,
+        overrideFactory,
+      });
+
+      const useFreeHybridEngine =
+        !isExternalServicesDisabled() || hasFreeWebSearchOverrideForTests();
+
+      let pipelineOut;
+      if (useFreeHybridEngine) {
+        pipelineOut = await runHybridCityEventSearch({
+          city: sanitizedCity,
+          config: searchConfig,
+          runWithFailover,
+        });
+      } else {
+        const exec = await runWithFailover((aiClient, model) =>
           runTwoStepCityEventSearch({
-            aiClient: activeAiClient!,
+            aiClient,
             city: sanitizedCity,
             config: searchConfig,
             model,
@@ -767,8 +882,22 @@ router.post('/search', authenticateToken, async (req: AuthRequest, res: Response
                 });
               }
             },
-          }),
-      });
+          })
+        );
+        pipelineOut = {
+          ...exec.result,
+          searchMeta: {
+            ...exec.result.searchMeta,
+            searchEngine: 'GEMINI_GROUNDING_FALLBACK' as const,
+            webSourcesCount: 0,
+            usedModel: exec.model,
+            usedPlan: exec.planRole,
+            failoverUsed: exec.failoverUsed,
+            failoverReason: exec.failoverReason,
+            attemptsCount: exec.attempts.length,
+          },
+        };
+      }
 
       providerResponded = true;
 
@@ -848,17 +977,25 @@ router.post('/search', authenticateToken, async (req: AuthRequest, res: Response
         return;
       }
 
+      const failCheck = isGeminiFailoverableError(err);
       const isTimeout =
-        err?.name === 'AbortError' || err?.message === 'AI_TIMEOUT' || err?.code === 'ETIMEDOUT';
+        failCheck.reason === 'TIMEOUT' ||
+        err?.name === 'AbortError' ||
+        err?.message === 'AI_TIMEOUT' ||
+        err?.code === 'ETIMEDOUT';
+      const isProviderRateOrUnavailable =
+        failCheck.reason === 'RATE_LIMIT' || failCheck.reason === 'UNAVAILABLE';
+
       if (reservationId && !providerResponded) {
-        if (isTimeout || providerDispatched) {
+        if (isTimeout) {
           await markReservationPendingConfirmation(reservationId, {
             latencyMs: Date.now() - callStart,
             reason: 'TIMEOUT_AFTER_DISPATCH',
           });
         } else {
+          // Rejeição externa (429/503/404) não entrega dados: devolve a cota reservada da empresa
           await releaseApiReservation(reservationId, {
-            reason: err?.message || 'OPERATION_FAILED_NO_QUOTA_CONSUMED',
+            reason: err?.message || 'PROVIDER_REJECTED_NO_QUOTA_CONSUMED',
           });
         }
       }
@@ -882,19 +1019,25 @@ router.post('/search', authenticateToken, async (req: AuthRequest, res: Response
         return;
       }
 
-      if (err?.status === 429 || (err?.message && String(err.message).includes('429'))) {
+      if (isProviderRateOrUnavailable) {
+        const httpStatus = failCheck.httpStatus === 503 ? 503 : 429;
         if (companyId) {
           await recordCompanyApiUsageLog({
             companyId,
             provider: 'GEMINI',
             operation: 'EVENTS_SEARCH',
-            status: 'RATE_LIMITED',
-            httpStatus: 429,
+            status: httpStatus === 429 ? 'RATE_LIMITED' : 'ERROR',
+            httpStatus,
           });
         }
-        res.status(429).json({
-          error: 'Limite de requisições de IA atingido. Tente novamente mais tarde.',
-        });
+        res.status(httpStatus).json(
+          formatExternalRateLimitPayload(
+            err,
+            httpStatus === 503
+              ? 'Os servidores do Google Gemini estão temporariamente indisponíveis (503) após failover automático. Tente novamente em instantes.'
+              : 'Limite temporário do provedor Google Gemini atingido (429) mesmo após failover automático.'
+          )
+        );
         return;
       }
 
@@ -942,12 +1085,16 @@ router.post('/search', authenticateToken, async (req: AuthRequest, res: Response
     console.error('Erro na IA de Eventos:', error?.message || error);
     const errDetail = String(error?.message || '').trim();
     const isModelErr = isGeminiModelNotFoundError(error);
-    res.status(isModelErr ? 502 : 503).json({ 
+    res.status(isModelErr ? 502 : 503).json({
       error: isModelErr
         ? `Modelo Gemini indisponível para a chave configurada: ${errDetail}`
         : errDetail
           ? `Falha ao consultar Eventos IA: ${errDetail.slice(0, 220)}`
           : 'Servidor das IAs sobrecarregado ou indisponível. Aguarde um momento e tente novamente.',
+      ...(isModelErr ? { errorCode: 'GEMINI_MODEL_NOT_FOUND' } : {}),
+      ...(Array.isArray(error?.attemptedModels)
+        ? { attemptedModels: error.attemptedModels }
+        : {}),
     });
   }
 });
@@ -1092,7 +1239,10 @@ router.get('/state-radar', authenticateToken, async (req: AuthRequest, res: Resp
       if (!reservation.allowed) {
         return res.status(429).json({
           error: reservation.message,
+          errorCode: 'COMPANY_INTERNAL_QUOTA_EXCEEDED',
           limitType: reservation.limitType,
+          usedCalls: reservation.currentUnits ?? null,
+          limitCalls: reservation.unitsLimit ?? null,
           currentUnits: reservation.currentUnits,
           unitsLimit: reservation.unitsLimit,
           currentSpentCents: reservation.currentSpentCents,
@@ -1261,7 +1411,7 @@ router.get('/state-radar', authenticateToken, async (req: AuthRequest, res: Resp
         events: mockFiltered.events,
         searchMeta: {
           model: DEFAULT_GEMINI_SEARCH_MODEL,
-          pipelineVersion: 'v2-two-step-grounded',
+          pipelineVersion: 'v3-hybrid-free-rss',
           referenceDateBrt: mockDates.todayBrt,
           windowEndDateBrt: mockDates.windowEndBrt,
           horizonDays: searchConfig.horizonDays,
@@ -1270,6 +1420,13 @@ router.get('/state-radar', authenticateToken, async (req: AuthRequest, res: Resp
           groundingSourcesCount: 0,
           groundingSources: [],
           diagnostics: mockFiltered.diagnostics,
+          searchEngine: 'FREE_RSS_HYBRID',
+          webSourcesCount: 0,
+          usedModel: DEFAULT_GEMINI_SEARCH_MODEL,
+          usedPlan: 'PRIMARY',
+          failoverUsed: false,
+          failoverReason: null,
+          attemptsCount: 1,
           tokens: {
             step1Prompt: 0,
             step1Output: 0,
@@ -1305,13 +1462,26 @@ router.get('/state-radar', authenticateToken, async (req: AuthRequest, res: Resp
     const currentResId = reservationId;
 
     try {
-      const radarOut = await executeGeminiPipelineWithModelFallback({
+      const runWithFailover = await createCompanyGeminiRunner({
         companyId,
-        apiKey: resolvedApiKey,
-        aiClient: activeAiClient,
-        executor: (model) =>
+        primaryApiKey: resolvedApiKey,
+        overrideFactory,
+      });
+
+      const useFreeHybridEngine =
+        !isExternalServicesDisabled() || hasFreeWebSearchOverrideForTests();
+
+      let radarOut;
+      if (useFreeHybridEngine) {
+        radarOut = await runHybridStateRadarSearch({
+          stateUF,
+          config: searchConfig,
+          runWithFailover,
+        });
+      } else {
+        const exec = await runWithFailover((aiClient, model) =>
           runTwoStepStateRadarSearch({
-            aiClient: activeAiClient!,
+            aiClient,
             stateUF,
             config: searchConfig,
             model,
@@ -1326,8 +1496,22 @@ router.get('/state-radar', authenticateToken, async (req: AuthRequest, res: Resp
                 });
               }
             },
-          }),
-      });
+          })
+        );
+        radarOut = {
+          ...exec.result,
+          searchMeta: {
+            ...exec.result.searchMeta,
+            searchEngine: 'GEMINI_GROUNDING_FALLBACK' as const,
+            webSourcesCount: 0,
+            usedModel: exec.model,
+            usedPlan: exec.planRole,
+            failoverUsed: exec.failoverUsed,
+            failoverReason: exec.failoverReason,
+            attemptsCount: exec.attempts.length,
+          },
+        };
+      }
 
       providerResponded = true;
 
@@ -1404,22 +1588,30 @@ router.get('/state-radar', authenticateToken, async (req: AuthRequest, res: Resp
         return;
       }
 
+      const failCheck = isGeminiFailoverableError(err);
       const isTimeout =
-        err?.name === 'AbortError' || err?.message === 'AI_TIMEOUT' || err?.code === 'ETIMEDOUT';
+        failCheck.reason === 'TIMEOUT' ||
+        err?.name === 'AbortError' ||
+        err?.message === 'AI_TIMEOUT' ||
+        err?.code === 'ETIMEDOUT';
+      const isProviderRateOrUnavailable =
+        failCheck.reason === 'RATE_LIMIT' || failCheck.reason === 'UNAVAILABLE';
+      const isRateLimited = failCheck.httpStatus === 429;
+
       if (reservationId && !providerResponded) {
-        if (isTimeout || providerDispatched) {
+        if (isTimeout) {
           await markReservationPendingConfirmation(reservationId, {
             latencyMs: Date.now() - callStart,
             reason: 'TIMEOUT_AFTER_DISPATCH',
           });
         } else {
+          // Rejeição externa (429/503/404) não entrega dados: devolve a cota reservada da empresa
           await releaseApiReservation(reservationId, {
-            reason: err?.message || 'OPERATION_FAILED_NO_QUOTA_CONSUMED',
+            reason: err?.message || 'PROVIDER_REJECTED_NO_QUOTA_CONSUMED',
           });
         }
       }
 
-      const isRateLimited = err?.status === 429 || String(err?.message || '').includes('429');
       if (companyId) {
         await recordCompanyApiUsageLog({
           companyId,
@@ -1428,8 +1620,10 @@ router.get('/state-radar', authenticateToken, async (req: AuthRequest, res: Resp
           status: isRateLimited ? 'RATE_LIMITED' : 'ERROR',
           httpStatus: isTimeout
             ? 504
-            : isRateLimited
-              ? 429
+            : isProviderRateOrUnavailable
+              ? failCheck.httpStatus === 503
+                ? 503
+                : 429
               : typeof err?.status === 'number'
                 ? err.status
                 : 503,
@@ -1472,13 +1666,23 @@ router.get('/state-radar', authenticateToken, async (req: AuthRequest, res: Resp
         });
         return;
       }
-      if (isRateLimited) {
-        res.status(429).json({ error: 'Limite de requisições de IA atingido no Radar.' });
+      if (isProviderRateOrUnavailable) {
+        const httpStatus = failCheck.httpStatus === 503 ? 503 : 429;
+        res.status(httpStatus).json(
+          formatExternalRateLimitPayload(
+            err,
+            httpStatus === 503
+              ? 'Os servidores do Google Gemini estão temporariamente indisponíveis (503) no Radar após failover automático. Tente novamente em instantes.'
+              : 'Limite temporário do provedor Google Gemini atingido (429) no Radar mesmo após failover automático.'
+          )
+        );
         return;
       }
       if (isGeminiModelNotFoundError(err)) {
         res.status(502).json({
           error: `Modelo Gemini indisponível para a chave configurada: ${String(err?.message || 'NOT_FOUND')}`,
+          errorCode: 'GEMINI_MODEL_NOT_FOUND',
+          attemptedModels: Array.isArray(err?.attemptedModels) ? err.attemptedModels : [],
         });
         return;
       }

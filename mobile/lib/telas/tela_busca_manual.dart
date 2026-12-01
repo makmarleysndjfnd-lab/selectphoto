@@ -33,6 +33,7 @@ class _ManualSearchScreenState extends State<ManualSearchScreen> {
   String? _fetchedAt;
   Map<String, dynamic>? _searchMeta;
   String? _error;
+  ApiException? _errorDetails;
 
   List<String> _ibgeCities = [];
   bool _isLoadingCities = true;
@@ -166,6 +167,7 @@ class _ManualSearchScreenState extends State<ManualSearchScreen> {
     setState(() {
       _isSearching = true;
       _error = null;
+      _errorDetails = null;
       if (forceRefresh) {
         _cityInfo = null;
         _searchResults = [];
@@ -193,6 +195,7 @@ class _ManualSearchScreenState extends State<ManualSearchScreen> {
       if (!mounted) return;
       final clean = e.toString().replaceFirst('Exception: ', '').trim();
       setState(() {
+        _errorDetails = e is ApiException ? e : null;
         _error = clean.isNotEmpty ? clean : 'Falha ao consultar Eventos IA.';
         _isSearching = false;
       });
@@ -399,9 +402,32 @@ class _ManualSearchScreenState extends State<ManualSearchScreen> {
     final formattedTime = _formatFetchedAt(_fetchedAt);
     final sourcesCount =
         int.tryParse('${_searchMeta?['groundingSourcesCount'] ?? 0}') ?? 0;
+    final webSourcesCount =
+        int.tryParse('${_searchMeta?['webSourcesCount'] ?? sourcesCount}') ??
+            sourcesCount;
     final grounded = _searchMeta?['grounded'] == true;
+    final searchEngine = _searchMeta?['searchEngine']?.toString() ?? '';
+    final usedModel = (_searchMeta?['usedModel'] ?? _searchMeta?['model'] ?? '')
+        .toString()
+        .trim();
+    final failoverUsed = _searchMeta?['failoverUsed'] == true;
+    final usedPlan = _searchMeta?['usedPlan']?.toString() ?? '';
 
     final Color badgeColor = _isCachedResult ? _accentSoft : _green;
+    final String originText;
+    if (_isCachedResult) {
+      originText = 'Origem: Cache validado (eventos ativos)';
+    } else if (searchEngine == 'FREE_RSS_HYBRID') {
+      final engineDetail =
+          usedModel.isNotEmpty ? 'Web BR ($webSourcesCount) + $usedModel' : 'Web BR ($webSourcesCount fontes)';
+      originText = 'Origem: Motor Híbrido $engineDetail';
+    } else if (grounded) {
+      originText =
+          'Origem: Busca ao vivo ($sourcesCount fonte(s)${usedModel.isNotEmpty ? ' · $usedModel' : ''})';
+    } else {
+      originText =
+          'Origem: Busca ao vivo${usedModel.isNotEmpty ? ' ($usedModel)' : ''}';
+    }
 
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
@@ -423,17 +449,41 @@ class _ManualSearchScreenState extends State<ManualSearchScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  _isCachedResult
-                      ? 'Origem: Cache validado (eventos ativos)'
-                      : (grounded
-                          ? 'Origem: Busca ao vivo na Web ($sourcesCount fonte(s) verificada(s))'
-                          : 'Origem: Busca ao vivo'),
-                  style: TextStyle(
-                    color: badgeColor,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                  ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      originText,
+                      style: TextStyle(
+                        color: badgeColor,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    if (failoverUsed)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: _accent.withOpacity(0.22),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                              color: _accentSoft.withOpacity(0.55)),
+                        ),
+                        child: Text(
+                          usedPlan == 'BACKUP_KEY'
+                              ? 'Chave Espelho'
+                              : 'Plano B (Failover)',
+                          style: const TextStyle(
+                            color: _accentSoft,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
                 if (formattedTime.isNotEmpty)
                   Text(
@@ -650,64 +700,132 @@ class _ManualSearchScreenState extends State<ManualSearchScreen> {
                   ),
                   const SizedBox(height: 20),
                   if (_error != null)
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 16),
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: _cardBg,
-                        borderRadius: BorderRadius.circular(12),
-                        border:
-                            Border.all(color: Colors.redAccent.withOpacity(0.55)),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Row(
+                    Builder(
+                      builder: (_) {
+                        final errCode = _errorDetails?.errorCode ?? '';
+                        final errMap = _errorDetails?.details is Map
+                            ? _errorDetails!.details as Map
+                            : null;
+                        final isInternalQuota =
+                            errCode == 'COMPANY_INTERNAL_QUOTA_EXCEEDED';
+                        final isExternalLimit =
+                            errCode == 'GEMINI_PROVIDER_RATE_LIMIT';
+                        final isKeyMissing =
+                            errCode == 'COMPANY_GEMINI_KEY_REQUIRED';
+
+                        final String errTitle = isInternalQuota
+                            ? 'Limite interno da empresa atingido'
+                            : isExternalLimit
+                                ? 'Limite temporário do provedor Google Gemini'
+                                : isKeyMissing
+                                    ? 'Chave Gemini exclusiva não configurada'
+                                    : 'Não foi possível concluir a busca';
+
+                        final Color errColor = isExternalLimit
+                            ? Colors.orangeAccent
+                            : isInternalQuota
+                                ? const Color(0xFFF59E0B)
+                                : Colors.redAccent;
+
+                        final attempted =
+                            errMap?['attemptedModels'] is List
+                                ? (errMap!['attemptedModels'] as List)
+                                    .map((e) => e.toString())
+                                    .where((e) => e.isNotEmpty)
+                                    .toList()
+                                : <String>[];
+
+                        final usedCalls = errMap?['usedCalls'] ?? errMap?['currentUnits'];
+                        final limitCalls = errMap?['limitCalls'] ?? errMap?['unitsLimit'];
+
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 16),
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: _cardBg,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: errColor.withOpacity(0.55)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Icon(Icons.error_outline_rounded,
-                                  color: Colors.redAccent, size: 20),
-                              SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'Não foi possível concluir a busca',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 14,
+                              Row(
+                                children: [
+                                  Icon(
+                                    isInternalQuota
+                                        ? Icons.account_balance_wallet_outlined
+                                        : isExternalLimit
+                                            ? Icons.cloud_off_rounded
+                                            : Icons.error_outline_rounded,
+                                    color: errColor,
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      errTitle,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 14,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                _error!,
+                                style: const TextStyle(
+                                  color: Color(0xFFFCA5A5),
+                                  fontSize: 13,
+                                ),
+                              ),
+                              if (isInternalQuota &&
+                                  usedCalls != null &&
+                                  limitCalls != null) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Uso contabilizado na empresa: $usedCalls / $limitCalls chamadas.',
+                                  style: const TextStyle(
+                                    color: _accentSoft,
+                                    fontSize: 11.5,
                                   ),
                                 ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            _error!,
-                            style: const TextStyle(
-                              color: Color(0xFFFCA5A5),
-                              fontSize: 13,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: LedButton.icon(
-                              onPressed: _isSearching
-                                  ? null
-                                  : () => _performSearch(
-                                        _searchController.text,
-                                        forceRefresh: true,
-                                      ),
-                              icon: const Icon(Icons.refresh_rounded,
-                                  size: 16, color: Colors.white),
-                              label: const Text(
-                                'Tentar novamente',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
+                              ],
+                              if (isExternalLimit) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  attempted.isNotEmpty
+                                      ? 'Modelos testados no failover: ${attempted.join(', ')}. Cota interna preservada.'
+                                      : 'Nenhuma cota interna foi descontada por esta indisponibilidade externa.',
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 11.5,
+                                  ),
                                 ),
-                              ),
-                              style: LedButton.styleFrom(
-                                backgroundColor: _accent,
+                              ],
+                              const SizedBox(height: 12),
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: LedButton.icon(
+                                  onPressed: _isSearching
+                                      ? null
+                                      : () => _performSearch(
+                                            _searchController.text,
+                                            forceRefresh: true,
+                                          ),
+                                  icon: const Icon(Icons.refresh_rounded,
+                                      size: 16, color: Colors.white),
+                                  label: const Text(
+                                    'Tentar novamente',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  style: LedButton.styleFrom(
+                                    backgroundColor: _accent,
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 14, vertical: 10),
                               ),

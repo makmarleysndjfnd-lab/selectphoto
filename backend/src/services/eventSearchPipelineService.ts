@@ -8,9 +8,17 @@ import {
 
 import {
   DEFAULT_GEMINI_SEARCH_MODEL,
+  GeminiAttemptSummary,
+  GeminiPlanRole,
   extractGeminiHttpStatus,
+  isGeminiFailoverableError,
   isGeminiModelNotFoundError,
 } from './geminiModelService';
+import {
+  FreeWebNewsItem,
+  FreeWebSearchOutput,
+  searchEventsWebFree,
+} from './freeWebSearchService';
 
 export { DEFAULT_GEMINI_SEARCH_MODEL };
 export const DEFAULT_STEP1_TIMEOUT_MS = 55000;
@@ -66,6 +74,13 @@ export interface SearchMetaInfo {
   groundingSources: GroundingSourceItem[];
   diagnostics: EventFilterDiagnostics;
   tokens: CombinedPipelineTokenUsage;
+  searchEngine?: 'FREE_RSS_HYBRID' | 'GEMINI_GROUNDING_FALLBACK';
+  webSourcesCount?: number;
+  usedModel?: string;
+  usedPlan?: GeminiPlanRole;
+  failoverUsed?: boolean;
+  failoverReason?: string | null;
+  attemptsCount?: number;
 }
 
 export interface CanonicalEventItem {
@@ -1236,7 +1251,12 @@ async function runStep2StructuredWithFallback(params: {
     if (err?.name === 'AbortError' || err?.message === 'AI_TIMEOUT') {
       throw err;
     }
-    if (isGeminiModelNotFoundError(err)) {
+    const httpStatus = extractGeminiHttpStatus(err);
+    if (
+      isGeminiModelNotFoundError(err) ||
+      isGeminiFailoverableError(err).failover ||
+      (httpStatus !== null && [401, 403, 429, 502, 503, 504].includes(httpStatus))
+    ) {
       throw err;
     }
     const partialTokens = combineStepUsage(params.step1Usage, {
@@ -1483,6 +1503,492 @@ export async function runTwoStepStateRadarSearch(params: {
       groundingSources: grounding.groundingSources,
       diagnostics: filtered.diagnostics,
       tokens: combinedTokens,
+    },
+  };
+}
+
+export interface HybridFailoverExecutionResult<T = any> {
+  result: T;
+  model: string;
+  planRole: GeminiPlanRole;
+  failoverUsed: boolean;
+  failoverReason: string | null;
+  attempts: GeminiAttemptSummary[];
+}
+
+export type HybridGeminiRunner = <T>(
+  work: (aiClient: GenerativeAiModelsLike, model: string) => Promise<T>
+) => Promise<HybridFailoverExecutionResult<T>>;
+
+function freeNewsItemsToGroundingSources(items: FreeWebNewsItem[]): GroundingSourceItem[] {
+  const seen = new Set<string>();
+  const out: GroundingSourceItem[] = [];
+  for (const item of items) {
+    const uri = String(item.link || '').trim();
+    if (!/^https?:\/\//i.test(uri)) continue;
+    const key = uri.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      index: out.length + 1,
+      uri,
+      title: String(item.title || 'Fonte Web').slice(0, 180),
+      platform: String(item.source || 'Portal BR').slice(0, 60),
+    });
+  }
+  return out;
+}
+
+function buildHybridFreeWebExtractionPrompt(params: {
+  mode: 'CITY' | 'STATE_RADAR';
+  city?: string;
+  stateUF?: string;
+  referenceDateBrt: string;
+  windowEndDateBrt: string;
+  cfg: EventSearchConfigValues;
+  webResult: FreeWebSearchOutput;
+  webSources: GroundingSourceItem[];
+}): string {
+  const sourcesBlock =
+    params.webSources.length > 0
+      ? params.webSources
+          .map((s) => `[${s.index}] ${s.title} | Veículo: ${s.platform} | URL: ${s.uri}`)
+          .join('\n')
+      : '(Sem URLs)';
+
+  const articlesBlock = params.webResult.items
+    .map((item, idx) => {
+      const pub = item.publishedAt ? ` | Publicado em: ${item.publishedAt}` : '';
+      const desc = item.snippet ? `\n   Resumo: ${item.snippet}` : '';
+      return `(${idx + 1}) Título: ${item.title}\n   Portal: ${item.source}${pub}\n   URL: ${item.link}${desc}`;
+    })
+    .join('\n\n');
+
+  const targetDesc =
+    params.mode === 'CITY'
+      ? `Município foco: "${params.city}". Extraia os eventos reais deste município (ou região imediata) e preencha cityInfo com dados demográficos/econômicos objetivos da cidade.`
+      : `Estado foco (UF): "${params.stateUF}". Extraia uma lista unificada em "events" com os eventos reais de destaque no estado "${params.stateUF}".`;
+
+  const profileInstructions = String(params.cfg.searchDescription || '').trim();
+  const profileSection = profileInstructions
+    ? `\nDIRETRIZES DE SEGMENTO DA EMPRESA:\n${profileInstructions.slice(0, 1500)}\n`
+    : '';
+
+  return `Você é um extrator estruturado de inteligência comercial para fotografia de eventos no Brasil.
+Analise os clippings web REAIS coletados abaixo (Google News BR / Bing News BR) e converta APENAS eventos concretos e identificáveis em JSON estrito conforme o schema fornecido.
+${profileSection}
+REGRAS OBRIGATÓRIAS:
+1. ${targetDesc}
+2. Data de hoje (Brasília -03:00): ${params.referenceDateBrt}. Janela permitida: ${params.referenceDateBrt} até ${params.windowEndDateBrt} (próximos ${params.cfg.horizonDays} dias).
+3. NÃO invente eventos fora das notícias fornecidas nem invente URLs.
+4. Para sourceIndex e sourceUrl: associe EXCLUSIVAMENTE o índice [N] e URL correspondente em VERIFIED_WEB_SOURCES. Se não houver correspondência, use sourceIndex: null e sourceUrl: "".
+5. Use formato YYYY-MM-DD para startDate e endDate. Só inclua eventos cuja data final (endDate) seja >= ${params.referenceDateBrt} e dentro da janela.
+6. Em eventos reais de 1 dia com porte relevante ou múltiplos dias, estime público e preencha location, category, entryType e ticketPrice em português objetivo (sem "N/A").
+
+VERIFIED_WEB_SOURCES:
+${sourcesBlock}
+
+NOTÍCIAS E AGENDAS COLETADAS NA WEB BR (${params.webResult.items.length} itens):
+${articlesBlock}`;
+}
+
+function mergeDedupedEvents(
+  primary: CanonicalEventItem[],
+  secondary: CanonicalEventItem[],
+  referenceDateBrt: string
+): CanonicalEventItem[] {
+  const merged = [...primary];
+  const existingKeys = new Set(
+    primary.map((e) => `${e.name.toLowerCase().trim()}::${e.startDate}`)
+  );
+  for (const item of secondary) {
+    if (item.endDate < referenceDateBrt) continue;
+    const key = `${item.name.toLowerCase().trim()}::${item.startDate}`;
+    if (existingKeys.has(key)) continue;
+    existingKeys.add(key);
+    merged.push(item);
+  }
+  return merged;
+}
+
+function sumPipelineTokens(
+  a: CombinedPipelineTokenUsage,
+  b: CombinedPipelineTokenUsage
+): CombinedPipelineTokenUsage {
+  return {
+    step1Prompt: a.step1Prompt + b.step1Prompt,
+    step1Output: a.step1Output + b.step1Output,
+    step1Total: a.step1Total + b.step1Total,
+    step2Prompt: a.step2Prompt + b.step2Prompt,
+    step2Output: a.step2Output + b.step2Output,
+    step2Total: a.step2Total + b.step2Total,
+    promptTokens: a.promptTokens + b.promptTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    totalTokens: a.totalTokens + b.totalTokens,
+  };
+}
+
+export async function runHybridCityEventSearch(params: {
+  city: string;
+  config: EventSearchConfigValues;
+  runWithFailover: HybridGeminiRunner;
+  referenceDate?: Date;
+  step2TimeoutMs?: number;
+  complementBudgetMs?: number;
+}): Promise<CityEventSearchPipelineOutput> {
+  const startedAt = Date.now();
+  const referenceDate = params.referenceDate || new Date();
+  const referenceDateBrt = formatDateBrt(referenceDate);
+  const windowEndDateBrt = addDaysToDateIso(referenceDateBrt, params.config.horizonDays);
+  const step2TimeoutMs = params.step2TimeoutMs ?? DEFAULT_STEP2_TIMEOUT_MS;
+  const complementBudgetMs = params.complementBudgetMs ?? 38000;
+
+  // 1. Coleta gratuita em RSS BR (Google News BR + Bing News BR)
+  const webResult = await searchEventsWebFree({
+    mode: 'CITY',
+    city: params.city,
+    config: params.config,
+    referenceDate,
+  });
+
+  if (webResult.items.length > 0) {
+    const webSources = freeNewsItemsToGroundingSources(webResult.items);
+    const hybridPrompt = buildHybridFreeWebExtractionPrompt({
+      mode: 'CITY',
+      city: params.city,
+      referenceDateBrt,
+      windowEndDateBrt,
+      cfg: params.config,
+      webResult,
+      webSources,
+    });
+
+    // Passo único econômico no Gemini (SEM googleSearch tool)
+    const exec = await params.runWithFailover(async (aiClient, model) => {
+      const resp = await runStep2StructuredWithFallback({
+        aiClient,
+        model,
+        prompt: hybridPrompt,
+        schema: CITY_EXTRACTION_SCHEMA,
+        timeoutMs: step2TimeoutMs,
+        step1Usage: { promptTokens: 0, outputTokens: 0, totalTokens: 0 },
+        errorPrefix: 'Falha na extração estruturada híbrida (Web BR + Gemini)',
+      });
+      return resp;
+    });
+
+    const stepUsage = readStepUsage(exec.result);
+    let totalTokens = combineStepUsage(
+      { promptTokens: 0, outputTokens: 0, totalTokens: 0 },
+      stepUsage
+    );
+
+    const rawText = String(exec.result?.text || '');
+    const cleanJson = extractCleanJsonPayload(rawText);
+    let parsed: any = null;
+    try {
+      if (cleanJson) {
+        parsed = JSON.parse(cleanJson);
+      }
+    } catch {
+      parsed = null;
+    }
+
+    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.events)) {
+      const filtered = applyDeterministicEventFilter(parsed.events, params.config, {
+        referenceDate,
+        groundingSources: webSources,
+        defaultCity: params.city,
+        preserveExistingVerificationWhenFromCache: false,
+      });
+
+      let finalEvents = filtered.events;
+      let finalSources = [...webSources];
+      let finalSearchQueries = [...webResult.queries];
+      let finalUsedModel = exec.model;
+      let finalUsedPlan = exec.planRole;
+      let finalFailoverUsed = exec.failoverUsed;
+      let finalFailoverReason = exec.failoverReason;
+      let finalAttemptsCount = exec.attempts.length;
+      let finalDiagnostics = { ...filtered.diagnostics };
+      let finalCityInfoRaw = parsed.cityInfo || {};
+
+      // Complemento via Google Search Grounding SOMENTE se < 2 eventos válidos e houver orçamento de tempo
+      if (finalEvents.length < 2 && Date.now() - startedAt < complementBudgetMs) {
+        try {
+          const complementExec = await params.runWithFailover((aiClient, model) =>
+            runTwoStepCityEventSearch({
+              aiClient,
+              city: params.city,
+              config: params.config,
+              referenceDate,
+              model,
+            })
+          );
+          const compOut = complementExec.result;
+          totalTokens = sumPipelineTokens(totalTokens, compOut.searchMeta.tokens);
+          finalEvents = mergeDedupedEvents(finalEvents, compOut.events, referenceDateBrt);
+          finalDiagnostics.keptCount = finalEvents.length;
+          for (const gs of compOut.searchMeta.groundingSources) {
+            if (!finalSources.some((s) => s.uri.toLowerCase() === gs.uri.toLowerCase())) {
+              finalSources.push({ ...gs, index: finalSources.length + 1 });
+            }
+          }
+          for (const q of compOut.searchMeta.webSearchQueries) {
+            if (!finalSearchQueries.includes(q)) finalSearchQueries.push(q);
+          }
+          if (!finalCityInfoRaw?.summary && compOut.cityInfo?.summary) {
+            finalCityInfoRaw = compOut.cityInfo;
+          }
+          finalUsedModel = complementExec.model;
+          finalUsedPlan = complementExec.planRole;
+          finalFailoverUsed = finalFailoverUsed || complementExec.failoverUsed;
+          finalFailoverReason = finalFailoverReason || complementExec.failoverReason;
+          finalAttemptsCount += complementExec.attempts.length;
+        } catch (compErr: any) {
+          // Se já temos >= 1 evento válido do RSS, não falhamos a requisição por limite do Grounding
+          if (finalEvents.length === 0) {
+            throw compErr;
+          }
+        }
+      }
+
+      if (finalEvents.length >= 1 || Date.now() - startedAt >= complementBudgetMs) {
+        const aiSourceLabel = `Web BR Gratuito (${webSources.length} fontes) + Gemini (${finalUsedModel})`;
+        const cityInfo = normalizeCanonicalCityInfo(
+          finalCityInfoRaw,
+          params.city,
+          referenceDateBrt,
+          aiSourceLabel
+        );
+        const fetchedAt = new Date().toISOString();
+
+        return {
+          cityInfo,
+          events: finalEvents,
+          fetchedAt,
+          searchMeta: {
+            model: finalUsedModel,
+            pipelineVersion: 'v3-hybrid-free-rss',
+            referenceDateBrt,
+            windowEndDateBrt,
+            horizonDays: params.config.horizonDays,
+            grounded: finalSources.length > 0,
+            webSearchQueries: finalSearchQueries,
+            groundingSourcesCount: finalSources.length,
+            groundingSources: finalSources,
+            diagnostics: finalDiagnostics,
+            tokens: totalTokens,
+            searchEngine: 'FREE_RSS_HYBRID',
+            webSourcesCount: webSources.length,
+            usedModel: finalUsedModel,
+            usedPlan: finalUsedPlan,
+            failoverUsed: finalFailoverUsed,
+            failoverReason: finalFailoverReason,
+            attemptsCount: finalAttemptsCount,
+          },
+        };
+      }
+    }
+  }
+
+  // Fallback para 2 passos com Grounding quando RSS não retornou itens úteis
+  const groundedExec = await params.runWithFailover((aiClient, model) =>
+    runTwoStepCityEventSearch({
+      aiClient,
+      city: params.city,
+      config: params.config,
+      referenceDate,
+      model,
+    })
+  );
+
+  const out = groundedExec.result;
+  return {
+    ...out,
+    searchMeta: {
+      ...out.searchMeta,
+      searchEngine: 'GEMINI_GROUNDING_FALLBACK',
+      webSourcesCount: webResult.items.length,
+      usedModel: groundedExec.model,
+      usedPlan: groundedExec.planRole,
+      failoverUsed: groundedExec.failoverUsed,
+      failoverReason: groundedExec.failoverReason,
+      attemptsCount: groundedExec.attempts.length,
+    },
+  };
+}
+
+export async function runHybridStateRadarSearch(params: {
+  stateUF: string;
+  config: EventSearchConfigValues;
+  runWithFailover: HybridGeminiRunner;
+  referenceDate?: Date;
+  step2TimeoutMs?: number;
+  complementBudgetMs?: number;
+}): Promise<StateRadarPipelineOutput> {
+  const startedAt = Date.now();
+  const referenceDate = params.referenceDate || new Date();
+  const referenceDateBrt = formatDateBrt(referenceDate);
+  const windowEndDateBrt = addDaysToDateIso(referenceDateBrt, params.config.horizonDays);
+  const step2TimeoutMs = params.step2TimeoutMs ?? DEFAULT_STEP2_TIMEOUT_MS;
+  const complementBudgetMs = params.complementBudgetMs ?? 38000;
+
+  const webResult = await searchEventsWebFree({
+    mode: 'STATE_RADAR',
+    stateUF: params.stateUF,
+    config: params.config,
+    referenceDate,
+  });
+
+  if (webResult.items.length > 0) {
+    const webSources = freeNewsItemsToGroundingSources(webResult.items);
+    const hybridPrompt = buildHybridFreeWebExtractionPrompt({
+      mode: 'STATE_RADAR',
+      stateUF: params.stateUF,
+      referenceDateBrt,
+      windowEndDateBrt,
+      cfg: params.config,
+      webResult,
+      webSources,
+    });
+
+    const exec = await params.runWithFailover(async (aiClient, model) => {
+      return await runStep2StructuredWithFallback({
+        aiClient,
+        model,
+        prompt: hybridPrompt,
+        schema: STATE_RADAR_EXTRACTION_SCHEMA,
+        timeoutMs: step2TimeoutMs,
+        step1Usage: { promptTokens: 0, outputTokens: 0, totalTokens: 0 },
+        errorPrefix: 'Falha na extração estruturada híbrida do Radar (Web BR + Gemini)',
+      });
+    });
+
+    const stepUsage = readStepUsage(exec.result);
+    let totalTokens = combineStepUsage(
+      { promptTokens: 0, outputTokens: 0, totalTokens: 0 },
+      stepUsage
+    );
+
+    const rawText = String(exec.result?.text || '');
+    const cleanJson = extractCleanJsonPayload(rawText);
+    let parsed: any = null;
+    try {
+      if (cleanJson) {
+        parsed = JSON.parse(cleanJson);
+      }
+    } catch {
+      parsed = null;
+    }
+
+    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.events)) {
+      const filtered = applyDeterministicEventFilter(parsed.events, params.config, {
+        referenceDate,
+        groundingSources: webSources,
+        defaultState: params.stateUF,
+        preserveExistingVerificationWhenFromCache: false,
+      });
+
+      let finalEvents = filtered.events;
+      let finalSources = [...webSources];
+      let finalSearchQueries = [...webResult.queries];
+      let finalUsedModel = exec.model;
+      let finalUsedPlan = exec.planRole;
+      let finalFailoverUsed = exec.failoverUsed;
+      let finalFailoverReason = exec.failoverReason;
+      let finalAttemptsCount = exec.attempts.length;
+      let finalDiagnostics = { ...filtered.diagnostics };
+
+      if (finalEvents.length < 2 && Date.now() - startedAt < complementBudgetMs) {
+        try {
+          const complementExec = await params.runWithFailover((aiClient, model) =>
+            runTwoStepStateRadarSearch({
+              aiClient,
+              stateUF: params.stateUF,
+              config: params.config,
+              referenceDate,
+              model,
+            })
+          );
+          const compOut = complementExec.result;
+          totalTokens = sumPipelineTokens(totalTokens, compOut.searchMeta.tokens);
+          finalEvents = mergeDedupedEvents(finalEvents, compOut.events, referenceDateBrt);
+          finalDiagnostics.keptCount = finalEvents.length;
+          for (const gs of compOut.searchMeta.groundingSources) {
+            if (!finalSources.some((s) => s.uri.toLowerCase() === gs.uri.toLowerCase())) {
+              finalSources.push({ ...gs, index: finalSources.length + 1 });
+            }
+          }
+          for (const q of compOut.searchMeta.webSearchQueries) {
+            if (!finalSearchQueries.includes(q)) finalSearchQueries.push(q);
+          }
+          finalUsedModel = complementExec.model;
+          finalUsedPlan = complementExec.planRole;
+          finalFailoverUsed = finalFailoverUsed || complementExec.failoverUsed;
+          finalFailoverReason = finalFailoverReason || complementExec.failoverReason;
+          finalAttemptsCount += complementExec.attempts.length;
+        } catch (compErr: any) {
+          if (finalEvents.length === 0) {
+            throw compErr;
+          }
+        }
+      }
+
+      if (finalEvents.length >= 1 || Date.now() - startedAt >= complementBudgetMs) {
+        const fetchedAt = new Date().toISOString();
+        return {
+          state: params.stateUF,
+          updatedAt: fetchedAt,
+          fetchedAt,
+          events: finalEvents,
+          searchMeta: {
+            model: finalUsedModel,
+            pipelineVersion: 'v3-hybrid-free-rss',
+            referenceDateBrt,
+            windowEndDateBrt,
+            horizonDays: params.config.horizonDays,
+            grounded: finalSources.length > 0,
+            webSearchQueries: finalSearchQueries,
+            groundingSourcesCount: finalSources.length,
+            groundingSources: finalSources,
+            diagnostics: finalDiagnostics,
+            tokens: totalTokens,
+            searchEngine: 'FREE_RSS_HYBRID',
+            webSourcesCount: webSources.length,
+            usedModel: finalUsedModel,
+            usedPlan: finalUsedPlan,
+            failoverUsed: finalFailoverUsed,
+            failoverReason: finalFailoverReason,
+            attemptsCount: finalAttemptsCount,
+          },
+        };
+      }
+    }
+  }
+
+  const groundedExec = await params.runWithFailover((aiClient, model) =>
+    runTwoStepStateRadarSearch({
+      aiClient,
+      stateUF: params.stateUF,
+      config: params.config,
+      referenceDate,
+      model,
+    })
+  );
+
+  const out = groundedExec.result;
+  return {
+    ...out,
+    searchMeta: {
+      ...out.searchMeta,
+      searchEngine: 'GEMINI_GROUNDING_FALLBACK',
+      webSourcesCount: webResult.items.length,
+      usedModel: groundedExec.model,
+      usedPlan: groundedExec.planRole,
+      failoverUsed: groundedExec.failoverUsed,
+      failoverReason: groundedExec.failoverReason,
+      attemptsCount: groundedExec.attempts.length,
     },
   };
 }

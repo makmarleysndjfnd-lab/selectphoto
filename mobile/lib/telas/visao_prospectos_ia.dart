@@ -31,6 +31,7 @@ class _StateProspectsViewState extends State<StateProspectsView>
   final Map<String, Map<String, dynamic>> _stateMeta = {};
   final Map<String, bool> _isLoading = {};
   final Map<String, String?> _errors = {};
+  final Map<String, ApiException?> _errorDetails = {};
 
   String _durationFilter = 'ALL'; // 'ALL', 'IDEAL', 'LONG', 'SHORT'
   bool _canConfigureSearch = false;
@@ -99,6 +100,7 @@ class _StateProspectsViewState extends State<StateProspectsView>
     setState(() {
       _isLoading[state] = true;
       _errors[state] = null;
+      _errorDetails[state] = null;
     });
 
     try {
@@ -127,6 +129,7 @@ class _StateProspectsViewState extends State<StateProspectsView>
       if (!mounted) return;
       final clean = e.toString().replaceFirst('Exception: ', '').trim();
       setState(() {
+        _errorDetails[state] = e is ApiException ? e : null;
         _errors[state] =
             clean.isNotEmpty ? clean : 'Falha ao consultar o Radar Estadual.';
         _isLoading[state] = false;
@@ -442,39 +445,103 @@ class _StateProspectsViewState extends State<StateProspectsView>
                   );
                 }
                 if (_errors[state] != null) {
+                  final errDetail = _errorDetails[state];
+                  final errCode = errDetail?.errorCode ?? '';
+                  final errMap = errDetail?.details is Map
+                      ? errDetail!.details as Map
+                      : null;
+                  final isInternalQuota =
+                      errCode == 'COMPANY_INTERNAL_QUOTA_EXCEEDED';
+                  final isExternalLimit =
+                      errCode == 'GEMINI_PROVIDER_RATE_LIMIT';
+                  final Color errColor = isExternalLimit
+                      ? Colors.orangeAccent
+                      : isInternalQuota
+                          ? const Color(0xFFF59E0B)
+                          : Colors.redAccent;
+                  final String errHeadline = isInternalQuota
+                      ? 'Limite interno da empresa em $state'
+                      : isExternalLimit
+                          ? 'Limite temporário do provedor Google Gemini'
+                          : 'Erro ao carregar $state';
+                  final attempted = errMap?['attemptedModels'] is List
+                      ? (errMap!['attemptedModels'] as List)
+                          .map((e) => e.toString())
+                          .where((e) => e.isNotEmpty)
+                          .toList()
+                      : <String>[];
+                  final usedCalls = errMap?['usedCalls'] ?? errMap?['currentUnits'];
+                  final limitCalls = errMap?['limitCalls'] ?? errMap?['unitsLimit'];
+
                   return Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.error_outline,
-                            color: Colors.redAccent, size: 48),
-                        const SizedBox(height: 16),
-                        Text(
-                          'Erro ao carregar $state',
-                          style: const TextStyle(
-                              color: Colors.white, fontSize: 18),
-                        ),
-                        const SizedBox(height: 8),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 32),
-                          child: Text(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            isInternalQuota
+                                ? Icons.account_balance_wallet_outlined
+                                : isExternalLimit
+                                    ? Icons.cloud_off_rounded
+                                    : Icons.error_outline,
+                            color: errColor,
+                            size: 48,
+                          ),
+                          const SizedBox(height: 16),
+                          Text(
+                            errHeadline,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 17,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
                             _errors[state]!,
                             textAlign: TextAlign.center,
-                            style: const TextStyle(color: Colors.white54),
+                            style: const TextStyle(color: Colors.white70),
                           ),
-                        ),
-                        const SizedBox(height: 16),
-                        LedButton(
-                          onPressed: () =>
-                              _loadDataForState(state, force: true),
-                          style:
-                              LedButton.styleFrom(backgroundColor: _accent),
-                          child: const Text(
-                            'Tentar Novamente',
-                            style: TextStyle(color: Colors.white),
+                          if (isInternalQuota &&
+                              usedCalls != null &&
+                              limitCalls != null) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              'Consumo atual: $usedCalls / $limitCalls unidades.',
+                              style: const TextStyle(
+                                color: _accentSoft,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                          if (isExternalLimit) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              attempted.isNotEmpty
+                                  ? 'Modelos tentados: ${attempted.join(', ')}. Cota interna da empresa preservada.'
+                                  : 'Cota interna da empresa preservada.',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white54,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 16),
+                          LedButton(
+                            onPressed: () =>
+                                _loadDataForState(state, force: true),
+                            style:
+                                LedButton.styleFrom(backgroundColor: _accent),
+                            child: const Text(
+                              'Tentar Novamente',
+                              style: TextStyle(color: Colors.white),
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   );
                 }
@@ -484,6 +551,14 @@ class _StateProspectsViewState extends State<StateProspectsView>
                 final bool isCached = meta?['cached'] == true;
                 final String fetchedStr =
                     _formatFetchedAt(meta?['fetchedAt']?.toString());
+                final sm = meta?['searchMeta'] is Map
+                    ? meta!['searchMeta'] as Map
+                    : null;
+                final smEngine = sm?['searchEngine']?.toString() ?? '';
+                final smModel =
+                    (sm?['usedModel'] ?? sm?['model'] ?? '').toString().trim();
+                final smFailover = sm?['failoverUsed'] == true;
+                final smPlan = sm?['usedPlan']?.toString() ?? '';
 
                 final events = rawEvents.where((raw) {
                   if (raw is! Map) return false;
@@ -547,7 +622,7 @@ class _StateProspectsViewState extends State<StateProspectsView>
                                   child: Text(
                                     isCached
                                         ? 'Cache${fetchedStr.isNotEmpty ? ' · $fetchedStr' : ''}'
-                                        : 'Ao vivo${fetchedStr.isNotEmpty ? ' · $fetchedStr' : ''}',
+                                        : '${smEngine == 'FREE_RSS_HYBRID' ? 'Web BR' : 'Ao vivo'}${smModel.isNotEmpty ? ' · $smModel' : ''}${fetchedStr.isNotEmpty ? ' · $fetchedStr' : ''}',
                                     style: TextStyle(
                                       color: isCached ? _accentSoft : _green,
                                       fontSize: 11,
@@ -555,6 +630,30 @@ class _StateProspectsViewState extends State<StateProspectsView>
                                     ),
                                   ),
                                 ),
+                                if (!isCached && smFailover) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 7, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: _accent.withOpacity(0.22),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                        color: _accentSoft.withOpacity(0.55),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      smPlan == 'BACKUP_KEY'
+                                          ? 'Chave Espelho'
+                                          : 'Plano B (Failover)',
+                                      style: const TextStyle(
+                                        color: _accentSoft,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ],
                             ],
                           ),

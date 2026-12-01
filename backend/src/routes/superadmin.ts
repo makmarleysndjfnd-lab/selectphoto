@@ -119,6 +119,18 @@ async function sanitizeCompanyForSuperAdmin(c: any, options?: { rethrowVaultErro
       ? (activeAiInteg.configMetadata as Record<string, any>)
       : {};
   const geminiModel = geminiMeta.geminiModel ? String(geminiMeta.geminiModel) : null;
+  const geminiFallbackModel = geminiMeta.geminiFallbackModel
+    ? String(geminiMeta.geminiFallbackModel)
+    : null;
+  const hasFallbackKey = Boolean(
+    (geminiMeta.encryptedFallbackApiKey &&
+      geminiMeta.fallbackApiKeyIv &&
+      geminiMeta.fallbackApiKeyTag) ||
+      geminiMeta.fallbackApiKeyMasked
+  );
+  const fallbackMaskedKey = geminiMeta.fallbackApiKeyMasked
+    ? String(geminiMeta.fallbackApiKeyMasked)
+    : null;
   const availableGeminiModels = Array.isArray(geminiMeta.detectedGeminiModels)
     ? geminiMeta.detectedGeminiModels.map((m: unknown) => String(m)).filter(Boolean)
     : [];
@@ -166,6 +178,9 @@ async function sanitizeCompanyForSuperAdmin(c: any, options?: { rethrowVaultErro
         configured: geminiConfigured,
         maskedKey: geminiMasked,
         geminiModel,
+        geminiFallbackModel,
+        hasFallbackKey,
+        fallbackMaskedKey,
         availableModels: availableGeminiModels,
         connectionStatus: geminiStatus,
         lastTestedAt: c.geminiLastTestedAt || null,
@@ -548,6 +563,9 @@ router.put('/companies/:id/integrations/gemini', authenticateToken, requireSuper
       companyId: company.id,
       apiKey: req.body?.apiKey,
       geminiModel: req.body?.geminiModel,
+      geminiFallbackModel: req.body?.geminiFallbackModel,
+      fallbackApiKey: req.body?.fallbackApiKey,
+      clearFallbackKey: req.body?.clearFallbackKey === true,
       removeKey: req.body?.removeKey === true,
       actorUserId: req.user!.id,
       actorName: req.user!.name || 'SuperAdmin',

@@ -1617,13 +1617,24 @@ class _PainelProprietarioIntegracoesState
           Builder(
             builder: (_) {
               final activeModel = geminiMap['geminiModel']?.toString().trim() ?? '';
+              final fallbackModel =
+                  geminiMap['geminiFallbackModel']?.toString().trim() ?? '';
+              final hasFallbackKey = geminiMap['hasFallbackKey'] == true;
+              final fallbackMasked =
+                  geminiMap['fallbackMaskedKey']?.toString().trim() ?? '';
               final modelLabel = activeModel.isNotEmpty
                   ? activeModel
                   : (geminiMap['configured'] == true ? 'Detecção automática' : 'Padrão dinâmico');
+              final subtitleParts = <String>[
+                'Chave: ${geminiMap['maskedKey'] ?? 'Não configurada'}',
+                'Plano A: $modelLabel',
+                if (fallbackModel.isNotEmpty) 'Plano B: $fallbackModel',
+                if (hasFallbackKey)
+                  'Espelho: ${fallbackMasked.isNotEmpty ? fallbackMasked : 'Ativa'}',
+              ];
               return _buildExclusiveProviderBox(
                 title: 'Google Gemini (Eventos IA Exclusivo)',
-                subtitle:
-                    'Chave: ${geminiMap['maskedKey'] ?? 'Não configurada'} • Modelo: $modelLabel',
+                subtitle: subtitleParts.join(' • '),
                 configured: geminiMap['configured'] == true,
                 status: (geminiMap['connectionStatus'] ?? 'NOT_CONFIGURED').toString(),
                 statusMessage: geminiMap['connectionMessage']?.toString(),
@@ -2113,28 +2124,39 @@ class _PainelProprietarioIntegracoesState
   ]) async {
     final alreadyConfigured = geminiMap?['configured'] == true;
     final initialModel = geminiMap?['geminiModel']?.toString().trim() ?? '';
+    final initialFallbackModel =
+        geminiMap?['geminiFallbackModel']?.toString().trim() ?? '';
+    final hasBackupKey = geminiMap?['hasFallbackKey'] == true;
+    final backupMaskedKey =
+        geminiMap?['fallbackMaskedKey']?.toString().trim() ?? '';
+
     final keyCtrl = TextEditingController();
     final modelCtrl = TextEditingController(text: initialModel);
+    final fallbackModelCtrl = TextEditingController(text: initialFallbackModel);
+    final backupKeyCtrl = TextEditingController();
 
     final initialList = <String>[
       if (initialModel.isNotEmpty) initialModel,
+      if (initialFallbackModel.isNotEmpty) initialFallbackModel,
       if (geminiMap?['availableModels'] is List)
         ...(geminiMap!['availableModels'] as List)
             .map((e) => e.toString().trim())
             .where((e) => e.isNotEmpty),
       'gemini-3-flash-preview',
       'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
       'gemini-2.0-flash',
     ];
     List<String> detectedModels = initialList.toSet().toList();
     bool isLoadingModels = false;
     bool isSaving = false;
+    bool clearBackupKey = false;
     String? modelsError;
 
     final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => _ControllerDisposer(
-        controllers: [keyCtrl, modelCtrl],
+        controllers: [keyCtrl, modelCtrl, fallbackModelCtrl, backupKeyCtrl],
         child: StatefulBuilder(
           builder: (ctx, setDialogState) {
             Future<void> fetchAccountModels() async {
@@ -2175,7 +2197,7 @@ class _PainelProprietarioIntegracoesState
                 side: const BorderSide(color: Color(0xFF2A1B3D)),
               ),
               title: const Text(
-                'Google Gemini Exclusivo & Modelo',
+                'Google Gemini · Plano A / Plano B & Espelho',
                 style: TextStyle(color: Colors.white, fontSize: 16),
               ),
               content: SingleChildScrollView(
@@ -2183,9 +2205,19 @@ class _PainelProprietarioIntegracoesState
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      'Sem chave Gemini exclusiva cadastrada, a busca de Eventos IA fica bloqueada para esta empresa.',
-                      style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0D0714),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: const Color(0xFFA855F7).withOpacity(0.35),
+                        ),
+                      ),
+                      child: const Text(
+                        'Coleta Web BR gratuita + extração Gemini em 1 passo. Em erro 429/503/404 alterna automaticamente: Plano A → Plano B → Flash alternativo → Chave Espelho.',
+                        style: TextStyle(color: Color(0xFFD8B4FE), fontSize: 11.5),
+                      ),
                     ),
                     const SizedBox(height: 12),
                     TextField(
@@ -2194,10 +2226,10 @@ class _PainelProprietarioIntegracoesState
                       style: const TextStyle(color: Colors.white),
                       decoration: InputDecoration(
                         labelText: alreadyConfigured
-                            ? 'Nova Gemini API Key (opcional para manter atual)'
-                            : 'Gemini API Key *',
+                            ? 'Nova Chave Principal (opcional para manter atual)'
+                            : 'Chave Gemini Principal *',
                         hintText: alreadyConfigured
-                            ? 'Deixe em branco para alterar apenas o modelo'
+                            ? 'Deixe em branco para alterar apenas modelos ou espelho'
                             : 'AIza...',
                         hintStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5),
                         labelStyle: const TextStyle(color: Color(0xFF94A3B8)),
@@ -2219,7 +2251,7 @@ class _PainelProprietarioIntegracoesState
                       children: [
                         const Expanded(
                           child: Text(
-                            'Modelo Gemini (opcional — vazio = detecção automática)',
+                            'Modelo Principal (Plano A — vazio = automático)',
                             style: TextStyle(
                               color: Color(0xFFD8B4FE),
                               fontSize: 11.5,
@@ -2252,7 +2284,7 @@ class _PainelProprietarioIntegracoesState
                       controller: modelCtrl,
                       style: const TextStyle(color: Colors.white, fontSize: 13),
                       decoration: InputDecoration(
-                        hintText: 'Vazio = detecção automática (ex: gemini-3-flash-preview)',
+                        hintText: 'Ex: gemini-3-flash-preview',
                         hintStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5),
                         filled: true,
                         fillColor: const Color(0xFF0D0714),
@@ -2303,6 +2335,111 @@ class _PainelProprietarioIntegracoesState
                         }).toList(),
                       ),
                     ],
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Modelo Secundário / Failover (Plano B — opcional)',
+                      style: TextStyle(
+                        color: Color(0xFFD8B4FE),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: fallbackModelCtrl,
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      decoration: InputDecoration(
+                        hintText: 'Ex: gemini-2.5-flash ou gemini-2.5-flash-lite',
+                        hintStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5),
+                        filled: true,
+                        fillColor: const Color(0xFF0D0714),
+                        suffixIcon: fallbackModelCtrl.text.trim().isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear_rounded, size: 16, color: Colors.white54),
+                                tooltip: 'Limpar Plano B',
+                                onPressed: () => setDialogState(() => fallbackModelCtrl.clear()),
+                              )
+                            : null,
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(color: Color(0xFF2A1B3D)),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(color: Color(0xFFA855F7)),
+                        ),
+                      ),
+                    ),
+                    if (detectedModels.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: detectedModels.take(8).map((mId) {
+                          final selected = fallbackModelCtrl.text.trim() == mId;
+                          return ChoiceChip(
+                            label: Text(
+                              mId,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: selected ? Colors.white : const Color(0xFFCBD5E1),
+                              ),
+                            ),
+                            selected: selected,
+                            selectedColor: const Color(0xFF7E22CE),
+                            backgroundColor: const Color(0xFF0D0714),
+                            side: BorderSide(
+                              color: selected
+                                  ? const Color(0xFFA855F7)
+                                  : const Color(0xFF2A1B3D),
+                            ),
+                            onSelected: (_) => setDialogState(() {
+                              fallbackModelCtrl.text = selected ? '' : mId;
+                            }),
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: backupKeyCtrl,
+                      obscureText: true,
+                      enabled: !clearBackupKey,
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      decoration: InputDecoration(
+                        labelText: hasBackupKey
+                            ? 'Chave Espelho / Reserva (atual: ${backupMaskedKey.isNotEmpty ? backupMaskedKey : 'Ativa'})'
+                            : 'Chave API Espelho / Reserva (opcional)',
+                        hintText: 'Outra conta AI Studio (Backup em 429/503)',
+                        hintStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5),
+                        labelStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                        filled: true,
+                        fillColor: const Color(0xFF0D0714),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(color: Color(0xFF2A1B3D)),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(color: Color(0xFFA855F7)),
+                        ),
+                      ),
+                    ),
+                    if (hasBackupKey)
+                      CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        value: clearBackupKey,
+                        activeColor: Colors.redAccent,
+                        title: const Text(
+                          'Remover Chave Espelho configurada',
+                          style: TextStyle(color: Color(0xFFFCA5A5), fontSize: 12),
+                        ),
+                        onChanged: (v) => setDialogState(() {
+                          clearBackupKey = v == true;
+                          if (clearBackupKey) backupKeyCtrl.clear();
+                        }),
+                      ),
                     if (modelsError != null) ...[
                       const SizedBox(height: 8),
                       Text(
@@ -2327,6 +2464,7 @@ class _PainelProprietarioIntegracoesState
                       ? null
                       : () async {
                           final rawKey = keyCtrl.text.trim();
+                          final rawBackupKey = backupKeyCtrl.text.trim();
                           if (!alreadyConfigured && rawKey.length < 6) {
                             _mostrarErro('Informe uma chave Gemini válida.');
                             return;
@@ -2335,12 +2473,22 @@ class _PainelProprietarioIntegracoesState
                             _mostrarErro('A nova chave Gemini deve ter ao menos 6 caracteres.');
                             return;
                           }
+                          if (rawBackupKey.isNotEmpty && rawBackupKey.length < 6) {
+                            _mostrarErro('A Chave Espelho deve ter ao menos 6 caracteres.');
+                            return;
+                          }
                           setDialogState(() => isSaving = true);
                           try {
                             await _api.saveCompanyGeminiIntegration(
                               companyId,
                               apiKey: rawKey.isNotEmpty ? rawKey : null,
                               geminiModel: modelCtrl.text.trim(),
+                              geminiFallbackModel: fallbackModelCtrl.text.trim(),
+                              fallbackApiKey:
+                                  (!clearBackupKey && rawBackupKey.isNotEmpty)
+                                      ? rawBackupKey
+                                      : null,
+                              clearFallbackKey: clearBackupKey,
                             );
                             if (ctx.mounted) Navigator.of(ctx).pop(true);
                           } catch (e) {

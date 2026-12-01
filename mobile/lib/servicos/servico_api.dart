@@ -1381,12 +1381,32 @@ class ApiService {
 
       return responseData;
     } on DioException catch (e) {
-      final errorMsg = (e.response?.data is Map)
-          ? (e.response?.data['error'] ?? e.response?.data['message'])?.toString()
-          : null;
-      throw Exception(errorMsg ??
-          'Erro ao buscar eventos na IA (tempo limite excedido). Tente novamente.');
+      throw _buildEventSearchException(
+        e,
+        'Erro ao buscar eventos na IA (tempo limite excedido). Tente novamente.',
+      );
     }
+  }
+
+  ApiException _buildEventSearchException(DioException e, String fallbackMessage) {
+    final raw = e.response?.data;
+    if (raw is Map) {
+      final map = Map<String, dynamic>.from(raw);
+      final errorMsg = (map['error'] ?? map['message'])?.toString();
+      final errorCode = (map['errorCode'] ?? map['code'])?.toString();
+      return ApiException(
+        message: (errorMsg != null && errorMsg.trim().isNotEmpty)
+            ? errorMsg.trim()
+            : fallbackMessage,
+        statusCode: e.response?.statusCode,
+        errorCode: errorCode,
+        details: map,
+      );
+    }
+    return ApiException(
+      message: fallbackMessage,
+      statusCode: e.response?.statusCode,
+    );
   }
 
   Future<Map<String, dynamic>> fetchStateRadar(String state,
@@ -1401,11 +1421,10 @@ class ApiService {
       }
       return Map<String, dynamic>.from(response.data as Map);
     } on DioException catch (e) {
-      final errorMsg = (e.response?.data is Map)
-          ? (e.response?.data['error'] ?? e.response?.data['message'])?.toString()
-          : null;
-      throw Exception(errorMsg ??
-          'Erro ao buscar radar por estado. O servidor demorou para responder. Tente novamente.');
+      throw _buildEventSearchException(
+        e,
+        'Erro ao buscar radar por estado. O servidor demorou para responder. Tente novamente.',
+      );
     }
   }
 
@@ -3465,6 +3484,9 @@ class ApiService {
     String companyId, {
     String? apiKey,
     String? geminiModel,
+    String? geminiFallbackModel,
+    String? fallbackApiKey,
+    bool clearFallbackKey = false,
     bool removeKey = false,
   }) async {
     try {
@@ -3476,6 +3498,14 @@ class ApiService {
       }
       if (geminiModel != null) {
         payload['geminiModel'] = geminiModel.trim();
+      }
+      if (geminiFallbackModel != null) {
+        payload['geminiFallbackModel'] = geminiFallbackModel.trim();
+      }
+      if (clearFallbackKey) {
+        payload['clearFallbackKey'] = true;
+      } else if (fallbackApiKey != null && fallbackApiKey.trim().isNotEmpty) {
+        payload['fallbackApiKey'] = fallbackApiKey.trim();
       }
       final resp = await _dio.put(
         '/superadmin/companies/$companyId/integrations/gemini',
