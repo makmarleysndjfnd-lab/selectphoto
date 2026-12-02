@@ -66,8 +66,7 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
   bool _loading = false;
   String? _error;
 
-  String? _stepUpToken;
-  DateTime? _stepUpExpiresAt;
+  String? get _stepUpToken => _api.stepUpToken;
 
   Map<String, dynamic>? _statementsOverview;
   Map<String, dynamic>? _costsPanel;
@@ -92,10 +91,7 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
     super.dispose();
   }
 
-  bool get _hasValidStepUp =>
-      _stepUpToken != null &&
-      _stepUpExpiresAt != null &&
-      _stepUpExpiresAt!.isAfter(DateTime.now());
+  bool get _hasValidStepUp => _api.hasValidStepUpSession;
 
   String _formatCents(dynamic cents) {
     final val = (cents is num) ? cents.toDouble() : 0.0;
@@ -167,7 +163,11 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
       builder: (ctx) => _DialogControllerDisposer(
         controllers: [passCtrl],
         child: AlertDialog(
-          backgroundColor: const Color(0xFF1E293B),
+          backgroundColor: const Color(0xFF160D24),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: const Color(0xFFA855F7).withOpacity(0.45)),
+          ),
           title: const Text(
             'Confirmação Reforçada (Step-Up)',
             style: TextStyle(color: Colors.white, fontSize: 16),
@@ -190,7 +190,7 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
                     labelText: 'Senha atual',
                     labelStyle: TextStyle(color: Colors.white54),
                     filled: true,
-                    fillColor: Color(0xFF0F172A),
+                    fillColor: Color(0xFF0D0714),
                   ),
                 ),
               ],
@@ -199,22 +199,18 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancelar'),
+              child: const Text('Cancelar', style: TextStyle(color: Color(0xFF94A3B8))),
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF38BDF8),
-                foregroundColor: const Color(0xFF0F172A),
+                backgroundColor: const Color(0xFFA855F7),
+                foregroundColor: Colors.white,
               ),
               onPressed: () async {
                 if (passCtrl.text.trim().isEmpty) return;
                 try {
-                  final res = await _api.ownerStepUpAuth(passCtrl.text.trim());
-                  _stepUpToken = res['stepUpToken']?.toString();
-                  final exp = res['expiresAt']?.toString();
-                  _stepUpExpiresAt = exp != null
-                      ? DateTime.tryParse(exp)
-                      : DateTime.now().add(const Duration(minutes: 10));
+                  await _api.ownerStepUpAuth(passCtrl.text.trim());
+                  if (mounted) setState(() {});
                   if (ctx.mounted) Navigator.pop(ctx, true);
                 } catch (e) {
                   if (ctx.mounted) {
@@ -290,7 +286,11 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
         controllers: [valorCtrl, refCtrl, obsCtrl],
         child: StatefulBuilder(
           builder: (ctx, setModalState) => AlertDialog(
-            backgroundColor: const Color(0xFF1E293B),
+            backgroundColor: const Color(0xFF160D24),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: const Color(0xFFA855F7).withOpacity(0.45)),
+            ),
             title: const Text(
               'Conciliação Externa B2B (Fora do App)',
               style: TextStyle(color: Colors.white, fontSize: 15),
@@ -307,7 +307,7 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
                     value: metodo,
-                    dropdownColor: const Color(0xFF0F172A),
+                    dropdownColor: const Color(0xFF0D0714),
                     style: const TextStyle(color: Colors.white, fontSize: 13),
                     decoration: const InputDecoration(
                       labelText: 'Meio externo conciliado',
@@ -366,7 +366,7 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancelar'),
+                child: const Text('Cancelar', style: TextStyle(color: Color(0xFF94A3B8))),
               ),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
@@ -437,7 +437,11 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
         controllers: [provCtrl, valorCtrl, cambioCtrl, docCtrl, obsCtrl],
         child: StatefulBuilder(
           builder: (ctx, setModalState) => AlertDialog(
-            backgroundColor: const Color(0xFF1E293B),
+            backgroundColor: const Color(0xFF160D24),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: const Color(0xFFA855F7).withOpacity(0.45)),
+            ),
             title: const Text(
               'Lançar Custo Verificado da Plataforma',
               style: TextStyle(color: Colors.white, fontSize: 15),
@@ -448,7 +452,7 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
                 children: [
                   DropdownButtonFormField<String>(
                     value: categoria,
-                    dropdownColor: const Color(0xFF0F172A),
+                    dropdownColor: const Color(0xFF0D0714),
                     style: const TextStyle(color: Colors.white, fontSize: 13),
                     decoration: const InputDecoration(
                       labelText: 'Categoria',
@@ -482,7 +486,7 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
                     value: apuracao,
-                    dropdownColor: const Color(0xFF0F172A),
+                    dropdownColor: const Color(0xFF0D0714),
                     style: const TextStyle(color: Colors.white, fontSize: 13),
                     decoration: const InputDecoration(
                       labelText: 'Classificação de Origem',
@@ -509,7 +513,7 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
                       Expanded(
                         child: DropdownButtonFormField<String>(
                           value: moeda,
-                          dropdownColor: const Color(0xFF0F172A),
+                          dropdownColor: const Color(0xFF0D0714),
                           style:
                               const TextStyle(color: Colors.white, fontSize: 13),
                           decoration: const InputDecoration(
@@ -556,7 +560,7 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
                     value: pagador,
-                    dropdownColor: const Color(0xFF0F172A),
+                    dropdownColor: const Color(0xFF0D0714),
                     style: const TextStyle(color: Colors.white, fontSize: 12),
                     decoration: const InputDecoration(
                       labelText: 'Pagador do Custo',
@@ -577,7 +581,7 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
                     value: rateio,
-                    dropdownColor: const Color(0xFF0F172A),
+                    dropdownColor: const Color(0xFF0D0714),
                     style: const TextStyle(color: Colors.white, fontSize: 12),
                     decoration: const InputDecoration(
                       labelText: 'Regra de Rateio',
@@ -612,6 +616,7 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
                   ),
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
+                    activeColor: const Color(0xFFA855F7),
                     value: substituiTelemetria,
                     onChanged: (v) =>
                         setModalState(() => substituiTelemetria = v ?? false),
@@ -626,12 +631,12 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancelar'),
+                child: const Text('Cancelar', style: TextStyle(color: Color(0xFF94A3B8))),
               ),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF38BDF8),
-                  foregroundColor: const Color(0xFF0F172A),
+                  backgroundColor: const Color(0xFFA855F7),
+                  foregroundColor: Colors.white,
                 ),
                 onPressed: () async {
                   final val = double.tryParse(
@@ -700,7 +705,11 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
         controllers: [notasCtrl],
         child: StatefulBuilder(
           builder: (ctx, setModalState) => AlertDialog(
-            backgroundColor: const Color(0xFF1E293B),
+            backgroundColor: const Color(0xFF160D24),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: const Color(0xFFA855F7).withOpacity(0.45)),
+            ),
             title: const Text(
               'Conferência Administrativa',
               style: TextStyle(color: Colors.white, fontSize: 15),
@@ -711,7 +720,7 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
                 children: [
                   DropdownButtonFormField<String>(
                     value: status,
-                    dropdownColor: const Color(0xFF0F172A),
+                    dropdownColor: const Color(0xFF0D0714),
                     style: const TextStyle(color: Colors.white, fontSize: 13),
                     decoration: const InputDecoration(
                       labelText: 'Parecer da Conferência',
@@ -746,9 +755,13 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancelar'),
+                child: const Text('Cancelar', style: TextStyle(color: Color(0xFF94A3B8))),
               ),
               ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFA855F7),
+                  foregroundColor: Colors.white,
+                ),
                 onPressed: () async {
                   if (notasCtrl.text.trim().length < 5) return;
                   try {
@@ -980,6 +993,10 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
                   Align(
                     alignment: Alignment.centerRight,
                     child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFFD8B4FE),
+                        side: BorderSide(color: const Color(0xFFA855F7).withOpacity(0.55)),
+                      ),
                       icon: const Icon(Icons.check_circle_outline, size: 16),
                       label: const Text('Conciliar Pagamento Externo'),
                       onPressed: () => _abrirModalConciliacaoExterna(st),
@@ -1082,8 +1099,9 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: const Color(0xFF1E293B),
+            color: const Color(0xFF160D24),
             borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFFA855F7).withOpacity(0.3)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1127,8 +1145,8 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
           alignment: Alignment.centerRight,
           child: ElevatedButton.icon(
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF38BDF8),
-              foregroundColor: const Color(0xFF0F172A),
+              backgroundColor: const Color(0xFFA855F7),
+              foregroundColor: Colors.white,
             ),
             icon: const Icon(Icons.add_chart_rounded, size: 18),
             label: const Text('Lançar Custo da Plataforma'),
@@ -1148,8 +1166,9 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
             margin: const EdgeInsets.only(bottom: 8),
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: const Color(0xFF1E293B),
+              color: const Color(0xFF160D24),
               borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFF2D1B4E)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1157,17 +1176,19 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      '${e['provider']} • ${e['category']} (${e['measurementType']})',
-                      style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13),
+                    Expanded(
+                      child: Text(
+                        '${e['provider']} • ${e['category']} (${e['measurementType']})',
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13),
+                      ),
                     ),
                     Text(
                       _formatCents(e['amountBrlCents']),
                       style: const TextStyle(
-                          color: Color(0xFF38BDF8),
+                          color: Color(0xFFD8B4FE),
                           fontWeight: FontWeight.bold,
                           fontSize: 13),
                     ),
@@ -1203,7 +1224,7 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
       children: [
         const Text(
           'PII mascarada por padrão (sem fotos, sem dados de crianças, sem CPF/telefone completo).',
-          style: TextStyle(color: Color(0xFF38BDF8), fontSize: 12),
+          style: TextStyle(color: Color(0xFFD8B4FE), fontSize: 12),
         ),
         const SizedBox(height: 10),
         SingleChildScrollView(
@@ -1214,9 +1235,21 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
               return Padding(
                 padding: const EdgeInsets.only(right: 8),
                 child: ChoiceChip(
-                  label: Text(c, style: const TextStyle(fontSize: 11)),
+                  label: Text(
+                    c,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: selected ? Colors.white : const Color(0xFFD8B4FE),
+                    ),
+                  ),
                   selected: selected,
-                  selectedColor: const Color(0xFF38BDF8),
+                  backgroundColor: const Color(0xFF160D24),
+                  selectedColor: const Color(0xFFA855F7),
+                  checkmarkColor: Colors.white,
+                  side: BorderSide(
+                    color: selected ? const Color(0xFFD8B4FE) : const Color(0xFF3D2763),
+                  ),
                   onSelected: (_) {
                     setState(() => _selectedAuditCategory = c);
                     _carregarTudo();
@@ -1239,8 +1272,9 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
             margin: const EdgeInsets.only(bottom: 8),
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: const Color(0xFF1E293B),
+              color: const Color(0xFF160D24),
               borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFF2D1B4E)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1283,8 +1317,9 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: const Color(0xFF1E293B),
+            color: const Color(0xFF160D24),
             borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: const Color(0xFF2D1B4E)),
           ),
           child: const Text(
             'Fila de conferência administrativa: alertas sinalizam eventos para verificação humana, sem acusação automática de fraude e sem bloquear vendas.',
@@ -1305,8 +1340,9 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
             margin: const EdgeInsets.only(bottom: 10),
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: const Color(0xFF1E293B),
+              color: const Color(0xFF160D24),
               borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFF2D1B4E)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1340,6 +1376,10 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
                   Align(
                     alignment: Alignment.centerRight,
                     child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFFD8B4FE),
+                        side: BorderSide(color: const Color(0xFFA855F7).withOpacity(0.55)),
+                      ),
                       onPressed: () => _abrirModalRevisaoAlerta(al),
                       child: const Text('Registrar Conferência'),
                     ),
@@ -1372,7 +1412,7 @@ class _PainelProprietarioFaturamentoAuditoriaCustosState
           Text(
             v,
             style: TextStyle(
-              color: bold ? const Color(0xFF38BDF8) : Colors.white,
+              color: bold ? const Color(0xFFD8B4FE) : Colors.white,
               fontWeight: bold ? FontWeight.bold : FontWeight.w500,
               fontSize: 12,
             ),

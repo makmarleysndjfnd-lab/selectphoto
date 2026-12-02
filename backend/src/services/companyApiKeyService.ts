@@ -30,6 +30,8 @@ import { isExternalServicesDisabled } from '../utils/externalServices';
 import { getCompanyAsaasConfig } from './asaasService';
 import { recordCompanyApiUsageLog } from './apiUsageService';
 
+export const GEMINI_PING_TIMEOUT_MS = 18000;
+
 export function formatTailMask(secret: string | null | undefined): string | null {
   if (!secret || typeof secret !== 'string') return null;
   const trimmed = secret.trim();
@@ -775,8 +777,13 @@ export async function testCompanyGeminiConnection(params: {
   actorUserId: string;
   actorName: string;
   ipAddress?: string | null;
+  pingTimeoutMs?: number;
 }) {
   const { companyId, actorUserId, actorName, ipAddress } = params;
+  const effectiveTimeoutMs =
+    typeof params.pingTimeoutMs === 'number' && params.pingTimeoutMs > 0
+      ? params.pingTimeoutMs
+      : GEMINI_PING_TIMEOUT_MS;
   const resolved = await resolveExclusiveCompanyGeminiKey(companyId, { rethrowVaultError: true });
 
   if (!resolved.configured || !resolved.key) {
@@ -897,14 +904,18 @@ export async function testCompanyGeminiConnection(params: {
       const pingWithKey = async (apiKeyToUse: string, candidateModel: string) => {
         const client =
           apiKeyToUse === resolved.key ? primaryAi : createGoogleGenAiClient(apiKeyToUse);
+        const controller = new AbortController();
         let timer: NodeJS.Timeout | null = null;
         try {
           const timeoutPromise = new Promise<never>((_, reject) => {
             timer = setTimeout(() => {
+              try {
+                controller.abort();
+              } catch {}
               const timeoutErr: any = new Error('GEMINI_TEST_TIMEOUT');
               timeoutErr.name = 'AbortError';
               reject(timeoutErr);
-            }, 8000);
+            }, effectiveTimeoutMs);
           });
 
           const callWithoutThinkingIfRejected = async () => {
@@ -916,9 +927,13 @@ export async function testCompanyGeminiConnection(params: {
                   maxOutputTokens: 32,
                   temperature: 0,
                   thinkingConfig: { thinkingBudget: 0 },
+                  abortSignal: controller.signal,
                 },
               });
             } catch (cfgErr: any) {
+              if (controller.signal.aborted || cfgErr?.name === 'AbortError') {
+                throw cfgErr;
+              }
               const cfgMsg = String(cfgErr?.message || '');
               if (
                 !isGeminiModelNotFoundError(cfgErr) &&
@@ -928,14 +943,20 @@ export async function testCompanyGeminiConnection(params: {
                 return await client.models.generateContent({
                   model: candidateModel,
                   contents: 'Responda apenas OK',
-                  config: { maxOutputTokens: 32, temperature: 0 },
+                  config: {
+                    maxOutputTokens: 32,
+                    temperature: 0,
+                    abortSignal: controller.signal,
+                  },
                 });
               }
               throw cfgErr;
             }
           };
 
-          return await Promise.race([callWithoutThinkingIfRejected(), timeoutPromise]);
+          const execPromise = callWithoutThinkingIfRejected();
+          execPromise.catch(() => {});
+          return await Promise.race([execPromise, timeoutPromise]);
         } finally {
           if (timer) clearTimeout(timer);
         }
@@ -1056,7 +1077,8 @@ export async function testCompanyGeminiConnection(params: {
 
       if (err?.name === 'AbortError' || safeErr.includes('GEMINI_TEST_TIMEOUT') || err?.code === 'ETIMEDOUT') {
         httpStatus = 504;
-        message = 'Timeout após 8s ao conectar ao Google Gemini.';
+        const timeoutSecs = Math.max(1, Math.round(effectiveTimeoutMs / 1000));
+        message = `Timeout após ${timeoutSecs}s ao conectar ao Google Gemini.`;
       } else if (errStatus === 429 || /RESOURCE_EXHAUSTED/i.test(safeErr)) {
         httpStatus = 429;
         rateLimited = true;

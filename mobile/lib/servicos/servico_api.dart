@@ -49,7 +49,33 @@ class ApiService {
   String? _token;
   String? _companyDisplayName;
   bool _isIsolatedSession = false;
+  String? _stepUpToken;
+  DateTime? _stepUpExpiresAt;
   Map<String, dynamic>? lastBuyerConfirmation;
+
+  String? get stepUpToken => hasValidStepUpSession ? _stepUpToken : null;
+  DateTime? get stepUpExpiresAt => hasValidStepUpSession ? _stepUpExpiresAt : null;
+
+  bool get hasValidStepUpSession =>
+      _stepUpToken != null &&
+      _stepUpToken!.isNotEmpty &&
+      _stepUpExpiresAt != null &&
+      _stepUpExpiresAt!.isAfter(DateTime.now().add(const Duration(seconds: 5)));
+
+  void setStepUpSession(String? token, {DateTime? expiresAt}) {
+    final clean = token?.trim();
+    if (clean == null || clean.isEmpty) {
+      clearStepUpSession();
+      return;
+    }
+    _stepUpToken = clean;
+    _stepUpExpiresAt = expiresAt ?? DateTime.now().add(const Duration(minutes: 10));
+  }
+
+  void clearStepUpSession() {
+    _stepUpToken = null;
+    _stepUpExpiresAt = null;
+  }
 
   String? get companyDisplayName {
     final v = _companyDisplayName?.trim();
@@ -236,9 +262,17 @@ class ApiService {
             options.headers['Authorization'] = 'Bearer $token';
           }
         }
+        if (hasValidStepUpSession && !options.headers.containsKey('X-Step-Up-Token')) {
+          options.headers['X-Step-Up-Token'] = _stepUpToken;
+        }
         return handler.next(options);
       },
       onError: (DioException error, handler) async {
+        if (error.response?.statusCode == 403 &&
+            error.response?.data is Map &&
+            error.response?.data['error'] == 'STEP_UP_AUTH_REQUIRED') {
+          clearStepUpSession();
+        }
         if (error.response?.statusCode == 401) {
           // Token expirado ou inválido: limpa o token em memória e SharedPreferences
           _token = null;
@@ -281,6 +315,7 @@ class ApiService {
     final prevToken = _token;
     _token = null;
     _companyDisplayName = null;
+    clearStepUpSession();
     if (!_isIsolatedSession) {
       if (prevToken != null && prevToken.isNotEmpty) {
         _dio
@@ -3348,7 +3383,12 @@ class ApiService {
         'password': password,
         if (reason != null) 'reason': reason,
       });
-      return Map<String, dynamic>.from(resp.data);
+      final map = Map<String, dynamic>.from(resp.data);
+      final token = (map['stepUpToken'] ?? map['token'])?.toString();
+      final expStr = map['expiresAt']?.toString();
+      final exp = expStr != null ? DateTime.tryParse(expStr) : null;
+      setStepUpSession(token, expiresAt: exp);
+      return map;
     } on DioException catch (e) {
       throw Exception(_extractError(e));
     }
@@ -3356,10 +3396,12 @@ class ApiService {
 
   /// Revoga a sessão de step-up auth atual
   Future<void> ownerRevokeStepUp({String? stepUpToken}) async {
+    final effective = stepUpToken ?? _stepUpToken;
+    clearStepUpSession();
     try {
       final headers = <String, dynamic>{};
-      if (stepUpToken != null) {
-        headers['X-Step-Up-Token'] = stepUpToken;
+      if (effective != null && effective.isNotEmpty) {
+        headers['X-Step-Up-Token'] = effective;
       }
       await _dio.post('/owner/auth/step-up/revoke', options: Options(headers: headers));
     } catch (_) {}
@@ -3556,7 +3598,66 @@ class ApiService {
 
   Future<Map<String, dynamic>> testCompanyGeminiIntegration(String companyId) async {
     try {
-      final resp = await _dio.post('/superadmin/companies/$companyId/integrations/gemini/test');
+      final resp = await _dio.post(
+        '/superadmin/companies/$companyId/integrations/gemini/test',
+        options: Options(receiveTimeout: const Duration(seconds: 90)),
+      );
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  /// Prévia de limpeza segura de empresas TEST_DEMO e candidatas legadas
+  Future<Map<String, dynamic>> getTestDemoCleanupPreview() async {
+    try {
+      final resp = await _dio.get('/owner/companies/test-demo/cleanup-preview');
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  /// Exclusão definitiva de uma empresa classificada exclusivamente como TEST_DEMO
+  Future<Map<String, dynamic>> deleteTestDemoCompany(
+    String companyId, {
+    String? stepUpToken,
+  }) async {
+    try {
+      final headers = <String, dynamic>{};
+      final effective = stepUpToken ?? this.stepUpToken;
+      if (effective != null && effective.isNotEmpty) {
+        headers['X-Step-Up-Token'] = effective;
+      }
+      final resp = await _dio.delete(
+        '/owner/companies/$companyId',
+        options: Options(headers: headers),
+      );
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  /// Exclusão definitiva em lote de empresas classificadas exclusivamente como TEST_DEMO
+  Future<Map<String, dynamic>> purgeTestDemoCompanies(
+    List<String> companyIds, {
+    String? stepUpToken,
+  }) async {
+    try {
+      final headers = <String, dynamic>{};
+      final effective = stepUpToken ?? this.stepUpToken;
+      if (effective != null && effective.isNotEmpty) {
+        headers['X-Step-Up-Token'] = effective;
+      }
+      final resp = await _dio.post(
+        '/owner/companies/test-demo/purge',
+        data: {'companyIds': companyIds},
+        options: Options(
+          headers: headers,
+          receiveTimeout: const Duration(seconds: 90),
+        ),
+      );
       return Map<String, dynamic>.from(resp.data as Map);
     } on DioException catch (e) {
       throw Exception(_extractError(e));

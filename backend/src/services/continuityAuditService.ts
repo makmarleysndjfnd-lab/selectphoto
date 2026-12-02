@@ -27,6 +27,35 @@ export interface DisasterRecoveryStatus {
   };
 }
 
+export function sanitizeContinuitySourceLabel(rawSource?: string | null): string {
+  const s = typeof rawSource === 'string' ? rawSource.trim() : '';
+  if (!s || /nenhum backup/i.test(s)) {
+    return 'Nenhum backup registrado';
+  }
+  const lower = s.toLowerCase();
+  const hasSensitiveHostOrUri =
+    lower.includes('postgresql://') ||
+    lower.includes('postgres://') ||
+    lower.includes('dpg-') ||
+    lower.includes('render.com') ||
+    lower.includes('.postgres') ||
+    lower.includes('banco_app') ||
+    lower.includes('@') ||
+    /[a-z0-9-]+\.[a-z]{2,}\//i.test(lower);
+
+  if (!hasSensitiveHostOrUri) {
+    if (lower === 'disposable_cluster') {
+      return 'Ambiente Isolado (Recuperação Verificada)';
+    }
+    return s;
+  }
+
+  if (/disposable|sandbox|staging|homolog|localhost|127\.0\.0\.1|test/i.test(lower)) {
+    return 'Ambiente Isolado (Recuperação Verificada)';
+  }
+  return 'Banco Principal (Ambiente Protegido)';
+}
+
 /**
  * Retorna o status real de continuidade e recuperação de desastres (DR) para o painel do proprietário.
  * Cumpre a regra estrita de NÃO inventar dados, contagens ou datas de restauração:
@@ -52,7 +81,7 @@ export async function getDisasterRecoveryStatus(
       lastBackupTimestamp: latestLog.backupTimestamp.toISOString(),
       sha256: latestLog.sha256,
       sizeBytes: latestLog.sizeBytes,
-      sanitizedSource: latestLog.sanitizedSource,
+      sanitizedSource: sanitizeContinuitySourceLabel(latestLog.sanitizedSource),
       verifiedRestoreAt: latestLog.verifiedRestoreAt ? latestLog.verifiedRestoreAt.toISOString() : null,
       verifiedRestoreStatus: (latestLog.verifiedRestoreStatus as DisasterRecoveryVerificationStatus) || 'PENDING_VERIFICATION',
       verifiedRestoreNotes: latestLog.verifiedRestoreNotes,

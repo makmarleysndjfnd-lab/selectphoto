@@ -18,6 +18,7 @@ import {
 import { getAggregatedOperationalMetrics } from '../services/operationalMetricsService';
 import {
   getDisasterRecoveryStatus,
+  sanitizeContinuitySourceLabel,
   assertWebRestoreForbidden,
   assertGlobalDumpDownloadForbidden,
 } from '../services/continuityAuditService';
@@ -246,7 +247,10 @@ router.get('/continuity/status', async (_req: AuthRequest, res: Response): Promi
     const status = await getDisasterRecoveryStatus();
     res.json({
       success: true,
-      continuity: status,
+      continuity: {
+        ...status,
+        sanitizedSource: sanitizeContinuitySourceLabel(status.sanitizedSource),
+      },
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Erro ao consultar status de continuidade.' });

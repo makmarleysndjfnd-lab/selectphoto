@@ -17,14 +17,10 @@ class PainelProprietarioEmpresas extends StatefulWidget {
   State<PainelProprietarioEmpresas> createState() => _PainelProprietarioEmpresasState();
 }
 
-class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
-    with SingleTickerProviderStateMixin {
+class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas> {
   final ApiService _api = ApiService();
-  late TabController _tabController;
 
   bool _carregando = false;
-  String? _stepUpToken;
-  DateTime? _stepUpExpiresAt;
 
   List<Map<String, dynamic>> _empresas = [];
   List<Map<String, dynamic>> _logsAuditoria = [];
@@ -41,24 +37,18 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
-    _tabController.addListener(() {
-      if (mounted) setState(() {});
-    });
     _carregarDados();
   }
 
   @override
   void dispose() {
-    _tabController.dispose();
     _buscaController.dispose();
     super.dispose();
   }
 
-  bool get _temStepUpAtivo =>
-      _stepUpToken != null &&
-      _stepUpExpiresAt != null &&
-      _stepUpExpiresAt!.isAfter(DateTime.now());
+  bool get _temStepUpAtivo => _api.hasValidStepUpSession;
+  String? get _stepUpToken => _api.stepUpToken;
+  DateTime? get _stepUpExpiresAt => _api.stepUpExpiresAt;
 
   Future<void> _carregarDados() async {
     setState(() => _carregando = true);
@@ -103,14 +93,17 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: const [
-            Icon(Icons.security_rounded, color: Color(0xFF38BDF8)),
+        backgroundColor: const Color(0xFF160D24),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: const Color(0xFFA855F7).withOpacity(0.45)),
+        ),
+        title: const Row(
+          children: [
+            Icon(Icons.security_rounded, color: Color(0xFFA855F7)),
             SizedBox(width: 8),
             Expanded(
-              child: Text('Autenticação Reforçada', style: TextStyle(color: Colors.white, fontSize: 18)),
+              child: Text('Autenticação Reforçada (10m)', style: TextStyle(color: Colors.white, fontSize: 17)),
             ),
           ],
         ),
@@ -121,7 +114,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Esta ação sensível ($acaoDescricao) exige confirmação com sua senha mestre de proprietário.',
+                'Confirme sua senha de proprietário para "$acaoDescricao". A autorização vale por 10 minutos para todas as telas do SuperAdmin.',
                 style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
               ),
               const SizedBox(height: 16),
@@ -133,7 +126,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                   labelText: 'Sua Senha',
                   labelStyle: const TextStyle(color: Color(0xFF94A3B8)),
                   filled: true,
-                  fillColor: const Color(0xFF0F172A),
+                  fillColor: const Color(0xFF0D0714),
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                 ),
                 validator: (val) =>
@@ -149,26 +142,25 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF38BDF8),
-              foregroundColor: const Color(0xFF0F172A),
+              backgroundColor: const Color(0xFFA855F7),
+              foregroundColor: Colors.white,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
             ),
             onPressed: () async {
               if (formKey.currentState?.validate() ?? false) {
                 try {
-                  final resp = await _api.ownerStepUpAuth(
+                  await _api.ownerStepUpAuth(
                     senhaController.text.trim(),
                     reason: acaoDescricao,
                   );
-                  _stepUpToken = resp['stepUpToken'];
-                  if (resp['expiresAt'] != null) {
-                    _stepUpExpiresAt = DateTime.parse(resp['expiresAt']);
-                  }
-                  if (mounted) Navigator.of(ctx).pop(true);
+                  if (mounted) setState(() {});
+                  if (ctx.mounted) Navigator.of(ctx).pop(true);
                 } catch (err) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Falha na reautenticação: $err'), backgroundColor: Colors.redAccent),
-                  );
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Falha na reautenticação: $err'), backgroundColor: Colors.redAccent),
+                    );
+                  }
                 }
               }
             },
@@ -256,10 +248,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
 
   // ── Modal de Configuração de Taxa da Plataforma ───────────────────────────
 
-  void _abrirModalConfigurarTaxa(Map<String, dynamic> empresa) async {
-    final authed = await _garantirStepUpAuth('Configuração de Taxa Lumora para ${empresa['name']}');
-    if (!authed || !mounted) return;
-
+  void _abrirModalConfigurarTaxa(Map<String, dynamic> empresa) {
     final taxaController = TextEditingController(
       text: empresa['currentRate'] != null
           ? (empresa['currentRate']['ratePercentage'] as num).toString()
@@ -272,7 +261,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          backgroundColor: const Color(0xFF1E293B),
+          backgroundColor: const Color(0xFF160D24),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: Text(
             'Remuneração Lumora — ${empresa['name']}',
@@ -296,9 +285,9 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                     labelText: 'Percentual da Taxa Lumora (%)',
                     labelStyle: const TextStyle(color: Color(0xFF94A3B8)),
                     suffixText: '%',
-                    suffixStyle: const TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold),
+                    suffixStyle: const TextStyle(color: Color(0xFFD8B4FE), fontWeight: FontWeight.bold),
                     filled: true,
-                    fillColor: const Color(0xFF0F172A),
+                    fillColor: const Color(0xFF0D0714),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                 ),
@@ -311,7 +300,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                     style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
                   ),
                   trailing: IconButton(
-                    icon: const Icon(Icons.calendar_month_rounded, color: Color(0xFF38BDF8)),
+                    icon: const Icon(Icons.calendar_month_rounded, color: Color(0xFFA855F7)),
                     onPressed: () async {
                       final picked = await showDatePicker(
                         context: context,
@@ -336,7 +325,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                     hintText: 'Ex: Contrato de prestação de serviços renovado com reajuste',
                     hintStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
                     filled: true,
-                    fillColor: const Color(0xFF0F172A),
+                    fillColor: const Color(0xFF0D0714),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                 ),
@@ -344,9 +333,9 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF0F172A),
+                    color: const Color(0xFF0D0714),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFF334155)),
+                    border: Border.all(color: const Color(0xFF2D1B4E)),
                   ),
                   child: const Text(
                     '⚠️ A alteração não retroage nem altera comissões de 20%/25% ou 10% dos vendedores.',
@@ -363,8 +352,8 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF38BDF8),
-                foregroundColor: const Color(0xFF0F172A),
+                backgroundColor: const Color(0xFFA855F7),
+                foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
               onPressed: () async {
@@ -382,26 +371,33 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                   return;
                 }
 
+                final authed = await _garantirStepUpAuth('Configuração de Taxa Lumora para ${empresa['name']}');
+                if (!authed || !mounted) return;
+
                 try {
                   await _api.setOwnerCompanyRate(
                     empresa['id'],
                     ratePercentage: taxa,
                     effectiveFrom: dataInicio,
                     reason: motivoController.text.trim(),
-                    stepUpToken: _stepUpToken,
+                    stepUpToken: _api.stepUpToken,
                   );
-                  Navigator.of(ctx).pop();
+                  if (ctx.mounted) Navigator.of(ctx).pop();
                   _carregarDados();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Taxa contratual de $taxa% gravada com sucesso para ${empresa['name']}!'),
-                      backgroundColor: Colors.green,
-                    ),
-                  );
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Taxa contratual de $taxa% gravada com sucesso para ${empresa['name']}!'),
+                        backgroundColor: Colors.green,
+                      ),
+                    );
+                  }
                 } catch (e) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Erro ao gravar taxa: $e'), backgroundColor: Colors.redAccent),
-                  );
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Erro ao gravar taxa: $e'), backgroundColor: Colors.redAccent),
+                    );
+                  }
                 }
               },
               child: const Text('Gravar Contrato'),
@@ -538,14 +534,11 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
 
   // ── Modal de Suspensão / Reativação ───────────────────────────────────────
 
-  void _abrirModalStatus(Map<String, dynamic> empresa) async {
+  void _abrirModalStatus(Map<String, dynamic> empresa) {
     final currentCommercial =
         (empresa['commercialStatus'] ?? (empresa['status'] == 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE')).toString();
     final isSuspenso = currentCommercial == 'SUSPENDED' || empresa['status'] == 'SUSPENDED';
     String selectedStatus = isSuspenso ? 'ACTIVE' : 'SUSPENDED';
-
-    final authed = await _garantirStepUpAuth('Governança Comercial de ${empresa['name']}');
-    if (!authed || !mounted) return;
 
     final motivoController = TextEditingController(
       text: empresa['commercialStatusReason']?.toString() ?? '',
@@ -627,6 +620,9 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                   );
                   return;
                 }
+
+                final authed = await _garantirStepUpAuth('Governança Comercial de ${empresa['name']}');
+                if (!authed || !mounted) return;
 
                 try {
                   await _api.setOwnerCompanyStatus(
@@ -853,10 +849,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
 
   // ── Modal de Cadastro de Empresa ──────────────────────────────────────────
 
-  void _abrirModalNovaEmpresa() async {
-    final authed = await _garantirStepUpAuth('Cadastro de nova empresa contratante');
-    if (!authed || !mounted) return;
-
+  void _abrirModalNovaEmpresa() {
     final nomeController = TextEditingController();
     final cnpjController = TextEditingController();
     final razaoController = TextEditingController();
@@ -867,6 +860,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     final taxaInicialController = TextEditingController(text: '2.50');
     final justificativaController = TextEditingController(text: 'Contrato de adesão inicial');
     String selectedCommercialStatus = 'ACTIVE';
+    String selectedClassification = 'OPERATIONAL';
 
     showDialog(
       context: context,
@@ -948,6 +942,29 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                     if (v != null) setDialogState(() => selectedCommercialStatus = v);
                   },
                 ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: selectedClassification,
+                  dropdownColor: const Color(0xFF160D24),
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  decoration: const InputDecoration(
+                    labelText: 'Classificação da Empresa',
+                    labelStyle: TextStyle(color: Color(0xFFD8B4FE)),
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'OPERATIONAL',
+                      child: Text('Operacional (Empresa Real)'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'TEST_DEMO',
+                      child: Text('Teste / Demo (Excluível)'),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setDialogState(() => selectedClassification = v);
+                  },
+                ),
                 TextField(
                   controller: justificativaController,
                   style: const TextStyle(color: Colors.white),
@@ -965,9 +982,12 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
               style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFA855F7), foregroundColor: Colors.white),
               onPressed: () async {
                 if (nomeController.text.trim().isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Nome é obrigatório')));
+                  ScaffoldMessenger.of(this.context).showSnackBar(const SnackBar(content: Text('Nome é obrigatório')));
                   return;
                 }
+
+                final authed = await _garantirStepUpAuth('Cadastro de nova empresa contratante');
+                if (!authed || !mounted) return;
 
                 try {
                   final taxa = double.tryParse(taxaInicialController.text.replaceAll(',', '.')) ?? 2.5;
@@ -981,6 +1001,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                     'adminContactPhone': contatoTelefoneController.text.trim(),
                     'initialRatePercentage': taxa,
                     'platformFeePercent': taxa,
+                    'classification': selectedClassification,
                     'commercialStatus': selectedCommercialStatus,
                     'commercialStatusReason': justificativaController.text.trim(),
                     'initialRateReason': justificativaController.text.trim(),
@@ -1009,10 +1030,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
 
   // ── Modal de Edição Cadastral e Nome Comercial (White-label) ─────────────
 
-  void _abrirModalEditarEmpresa(Map<String, dynamic> empresa) async {
-    final authed = await _garantirStepUpAuth('Edição cadastral e nome comercial da empresa ${empresa['name']}');
-    if (!authed || !mounted) return;
-
+  void _abrirModalEditarEmpresa(Map<String, dynamic> empresa) {
     final nomeController = TextEditingController(text: empresa['name']?.toString() ?? '');
     final fantasiaController = TextEditingController(text: empresa['tradeName']?.toString() ?? '');
     final razaoController = TextEditingController(text: empresa['legalName']?.toString() ?? '');
@@ -1144,10 +1162,12 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                   foregroundColor: Colors.white),
               onPressed: () async {
                 if (nomeController.text.trim().isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
+                  ScaffoldMessenger.of(this.context).showSnackBar(
                       const SnackBar(content: Text('Nome é obrigatório')));
                   return;
                 }
+                final authed = await _garantirStepUpAuth('Edição cadastral da empresa ${empresa['name']}');
+                if (!authed || !mounted) return;
                 final parsedFee = double.tryParse(taxaController.text.replaceAll(',', '.'));
                 try {
                   await _api.updateOwnerCompany(
@@ -1196,24 +1216,27 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
 
   @override
   Widget build(BuildContext context) {
+    final stepUpRemaining = _api.stepUpExpiresAt?.difference(DateTime.now()).inMinutes ?? 0;
+
     return Scaffold(
       backgroundColor: const Color(0xFF0D0714),
       appBar: AppBar(
         backgroundColor: const Color(0xFF160D24),
+        foregroundColor: Colors.white,
         elevation: 0,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'SuperAdmin • Empresas & Governança',
+              'SuperAdmin • Lumora',
               style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
             ),
             Text(
               _temStepUpAtivo
-                  ? '🔒 Sessão Reforçada Ativa (${_stepUpExpiresAt!.difference(DateTime.now()).inMinutes}m)'
-                  : '🔓 Ações sensíveis exigem senha',
+                  ? '🔒 Sessão Reforçada Ativa (${stepUpRemaining > 0 ? stepUpRemaining : 1}m)'
+                  : '🔓 Ações críticas pedem senha na confirmação',
               style: TextStyle(
-                color: _temStepUpAtivo ? const Color(0xFFA855F7) : const Color(0xFF94A3B8),
+                color: _temStepUpAtivo ? const Color(0xFFD8B4FE) : const Color(0xFF94A3B8),
                 fontSize: 11,
               ),
             ),
@@ -1222,15 +1245,12 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
         actions: [
           if (_temStepUpAtivo)
             IconButton(
-              icon: const Icon(Icons.lock_open_rounded, color: Color(0xFF38BDF8)),
+              icon: const Icon(Icons.lock_open_rounded, color: Color(0xFFD8B4FE)),
               tooltip: 'Revogar Sessão Reforçada (10m)',
               onPressed: () async {
-                await _api.ownerRevokeStepUp(stepUpToken: _stepUpToken);
-                setState(() {
-                  _stepUpToken = null;
-                  _stepUpExpiresAt = null;
-                });
+                await _api.ownerRevokeStepUp(stepUpToken: _api.stepUpToken);
                 if (mounted) {
+                  setState(() {});
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(content: Text('Sessão reforçada revogada com sucesso.')),
                   );
@@ -1242,60 +1262,123 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
             tooltip: 'Atualizar',
             onPressed: _carregarDados,
           ),
-          Padding(
-            padding: const EdgeInsets.only(right: 8.0),
-            child: TextButton.icon(
-              onPressed: _confirmarESair,
-              style: TextButton.styleFrom(
-                foregroundColor: Colors.redAccent,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert_rounded, color: Colors.white),
+            color: const Color(0xFF160D24),
+            tooltip: 'Menu Secundário',
+            onSelected: (value) {
+              switch (value) {
+                case 'auditoria':
+                  _abrirSubPagina('Auditoria Contratual', _buildTabAuditoria());
+                  break;
+                case 'capacidades':
+                  _abrirSubPagina('Capacidades do Operador', _buildTabCapacidades());
+                  break;
+                case 'suporte':
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const PainelProprietarioSuporteContinuidade(),
+                    ),
+                  );
+                  break;
+                case 'limpar_teste':
+                  _abrirModalLimparEmpresasTeste();
+                  break;
+                case 'sair':
+                  _confirmarESair();
+                  break;
+              }
+            },
+            itemBuilder: (ctx) => [
+              const PopupMenuItem(
+                value: 'auditoria',
+                child: Row(
+                  children: [
+                    Icon(Icons.history_edu_rounded, color: Color(0xFFD8B4FE), size: 18),
+                    SizedBox(width: 10),
+                    Text('Auditoria Contratual', style: TextStyle(color: Colors.white, fontSize: 13)),
+                  ],
+                ),
               ),
-              icon: const Icon(Icons.logout_rounded, color: Colors.redAccent, size: 18),
-              label: const Text(
-                'Sair',
-                style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold, fontSize: 13),
+              const PopupMenuItem(
+                value: 'capacidades',
+                child: Row(
+                  children: [
+                    Icon(Icons.verified_user_rounded, color: Color(0xFF34D399), size: 18),
+                    SizedBox(width: 10),
+                    Text('Capacidades do Operador', style: TextStyle(color: Colors.white, fontSize: 13)),
+                  ],
+                ),
               ),
-            ),
+              const PopupMenuItem(
+                value: 'suporte',
+                child: Row(
+                  children: [
+                    Icon(Icons.support_agent_rounded, color: Color(0xFFA855F7), size: 18),
+                    SizedBox(width: 10),
+                    Text('Suporte & Continuidade', style: TextStyle(color: Colors.white, fontSize: 13)),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'limpar_teste',
+                child: Row(
+                  children: [
+                    Icon(Icons.cleaning_services_rounded, color: Color(0xFFF59E0B), size: 18),
+                    SizedBox(width: 10),
+                    Text('Limpar Empresas de Teste', style: TextStyle(color: Colors.white, fontSize: 13)),
+                  ],
+                ),
+              ),
+              const PopupMenuDivider(),
+              const PopupMenuItem(
+                value: 'sair',
+                child: Row(
+                  children: [
+                    Icon(Icons.logout_rounded, color: Colors.redAccent, size: 18),
+                    SizedBox(width: 10),
+                    Text('Sair do SuperAdmin', style: TextStyle(color: Colors.redAccent, fontSize: 13)),
+                  ],
+                ),
+              ),
+            ],
           ),
         ],
-        bottom: TabBar(
-          controller: _tabController,
-          indicatorColor: const Color(0xFFA855F7),
-          labelColor: const Color(0xFFD8B4FE),
-          unselectedLabelColor: const Color(0xFF94A3B8),
-          tabs: const [
-            Tab(icon: Icon(Icons.corporate_fare_rounded, size: 20), text: 'Empresas'),
-            Tab(icon: Icon(Icons.history_edu_rounded, size: 20), text: 'Auditoria'),
-            Tab(icon: Icon(Icons.verified_user_rounded, size: 20), text: 'Capacidades'),
-          ],
-        ),
       ),
       body: _carregando
           ? const Center(child: CircularProgressIndicator(color: Color(0xFFA855F7)))
           : Column(
               children: [
                 _buildQuickNavBar(),
-                Expanded(
-                  child: TabBarView(
-                    controller: _tabController,
-                    children: [
-                      _buildTabEmpresas(),
-                      _buildTabAuditoria(),
-                      _buildTabCapacidades(),
-                    ],
-                  ),
-                ),
+                Expanded(child: _buildTabEmpresas()),
               ],
             ),
-      floatingActionButton: _tabController.index == 0
-          ? FloatingActionButton.extended(
-              backgroundColor: const Color(0xFFA855F7),
-              foregroundColor: Colors.white,
-              icon: const Icon(Icons.add_business_rounded),
-              label: const Text('Nova Empresa', style: TextStyle(fontWeight: FontWeight.bold)),
-              onPressed: _abrirModalNovaEmpresa,
-            )
-          : null,
+      floatingActionButton: FloatingActionButton.extended(
+        backgroundColor: const Color(0xFFA855F7),
+        foregroundColor: Colors.white,
+        icon: const Icon(Icons.add_business_rounded),
+        label: const Text('Nova Empresa', style: TextStyle(fontWeight: FontWeight.bold)),
+        onPressed: _abrirModalNovaEmpresa,
+      ),
+    );
+  }
+
+  void _abrirSubPagina(String titulo, Widget body) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: const Color(0xFF0D0714),
+          appBar: AppBar(
+            backgroundColor: const Color(0xFF160D24),
+            foregroundColor: Colors.white,
+            elevation: 0,
+            title: Text(titulo, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+          ),
+          body: body,
+        ),
+      ),
     );
   }
 
@@ -1303,16 +1386,27 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: const BoxDecoration(
-        color: Color(0xFF1E293B),
-        border: Border(bottom: BorderSide(color: Color(0xFF334155), width: 1)),
+        color: Color(0xFF160D24),
+        border: Border(bottom: BorderSide(color: Color(0xFF2D1B4E), width: 1)),
       ),
       child: Row(
         children: [
           Expanded(
             child: _buildQuickNavButton(
+              icon: Icons.corporate_fare_rounded,
+              label: 'Empresas',
+              color: const Color(0xFFA855F7),
+              isActive: true,
+              onTap: () {},
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: _buildQuickNavButton(
               icon: Icons.receipt_long_rounded,
               label: 'Faturamento',
-              color: const Color(0xFF38BDF8),
+              color: const Color(0xFFD8B4FE),
+              isActive: false,
               onTap: () {
                 Navigator.push(
                   context,
@@ -1329,27 +1423,12 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
               icon: Icons.hub_rounded,
               label: 'APIs',
               color: const Color(0xFF34D399),
+              isActive: false,
               onTap: () {
                 Navigator.push(
                   context,
                   MaterialPageRoute(
                     builder: (_) => const PainelProprietarioIntegracoes(),
-                  ),
-                );
-              },
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _buildQuickNavButton(
-              icon: Icons.support_agent_rounded,
-              label: 'Suporte',
-              color: const Color(0xFFA78BFA),
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const PainelProprietarioSuporteContinuidade(),
                   ),
                 );
               },
@@ -1364,28 +1443,32 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     required IconData icon,
     required String label,
     required Color color,
+    bool isActive = false,
     required VoidCallback onTap,
   }) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(10),
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
         decoration: BoxDecoration(
-          color: color.withOpacity(0.12),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: color.withOpacity(0.35)),
+          color: isActive ? color.withOpacity(0.22) : color.withOpacity(0.08),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: isActive ? color : color.withOpacity(0.28),
+            width: isActive ? 1.5 : 1,
+          ),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 16, color: color),
-            const SizedBox(width: 4),
+            Icon(icon, size: 16, color: isActive ? Colors.white : color),
+            const SizedBox(width: 6),
             Flexible(
               child: Text(
                 label,
                 style: TextStyle(
-                  color: color,
+                  color: isActive ? Colors.white : color,
                   fontWeight: FontWeight.bold,
                   fontSize: 12,
                 ),
@@ -1402,9 +1485,10 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
 
   Widget _buildTabEmpresas() {
     return RefreshIndicator(
+      color: const Color(0xFFA855F7),
       onRefresh: _carregarDados,
       child: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
         children: [
           // Barra de Busca
           TextField(
@@ -1413,7 +1497,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
             decoration: InputDecoration(
               hintText: 'Buscar por nome, razão social ou CNPJ...',
               hintStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 13),
-              prefixIcon: const Icon(Icons.search_rounded, color: Color(0xFF94A3B8)),
+              prefixIcon: const Icon(Icons.search_rounded, color: Color(0xFFA855F7)),
               suffixIcon: _buscaController.text.isNotEmpty
                   ? IconButton(
                       icon: const Icon(Icons.clear_rounded, color: Color(0xFF94A3B8)),
@@ -1424,8 +1508,15 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                     )
                   : null,
               filled: true,
-              fillColor: const Color(0xFF1E293B),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+              fillColor: const Color(0xFF160D24),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFF2A1B3D)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFF2A1B3D)),
+              ),
             ),
             onSubmitted: (_) => _carregarDados(),
           ),
@@ -1442,7 +1533,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                 const SizedBox(width: 8),
                 _buildClassificationChip('Todas as Empresas', 'ALL'),
                 const SizedBox(width: 16),
-                Container(height: 24, width: 1, color: const Color(0xFF334155)),
+                Container(height: 24, width: 1, color: const Color(0xFF2A1B3D)),
                 const SizedBox(width: 16),
                 _buildFilterChip('Todas as Situações', 'ALL'),
                 const SizedBox(width: 8),
@@ -1452,6 +1543,44 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
               ],
             ),
           ),
+          if (_filtroClassificacao == 'TEST_DEMO') ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFF160D24),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFF59E0B).withOpacity(0.5)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.cleaning_services_rounded, color: Color(0xFFFBBF24), size: 20),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Text(
+                      'Limpeza segura de registros fictícios (TEST_DEMO) e revisão de legadas.',
+                      style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 12),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFF59E0B),
+                      foregroundColor: const Color(0xFF0D0714),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    icon: const Icon(Icons.delete_sweep_rounded, size: 16),
+                    label: const Text(
+                      'Limpar Empresas de Teste',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                    ),
+                    onPressed: _abrirModalLimparEmpresasTeste,
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
 
           if (_empresas.isEmpty)
@@ -1472,10 +1601,13 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     return ChoiceChip(
       label: Text(label),
       selected: isSelected,
-      selectedColor: const Color(0xFF34D399),
-      backgroundColor: const Color(0xFF1E293B),
+      selectedColor: const Color(0xFFA855F7),
+      backgroundColor: const Color(0xFF160D24),
+      side: BorderSide(
+        color: isSelected ? const Color(0xFFA855F7) : const Color(0xFF2A1B3D),
+      ),
       labelStyle: TextStyle(
-        color: isSelected ? const Color(0xFF0F172A) : const Color(0xFF94A3B8),
+        color: isSelected ? Colors.white : const Color(0xFFCBD5E1),
         fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
         fontSize: 12,
       ),
@@ -1491,10 +1623,13 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     return ChoiceChip(
       label: Text(label),
       selected: isSelected,
-      selectedColor: const Color(0xFF38BDF8),
-      backgroundColor: const Color(0xFF1E293B),
+      selectedColor: const Color(0xFF7E22CE),
+      backgroundColor: const Color(0xFF160D24),
+      side: BorderSide(
+        color: isSelected ? const Color(0xFFA855F7) : const Color(0xFF2A1B3D),
+      ),
       labelStyle: TextStyle(
-        color: isSelected ? const Color(0xFF0F172A) : const Color(0xFF94A3B8),
+        color: isSelected ? Colors.white : const Color(0xFFCBD5E1),
         fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
         fontSize: 12,
       ),
@@ -1570,8 +1705,13 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     final geminiSummary = integrationsSummary['gemini'] is Map
         ? Map<String, dynamic>.from(integrationsSummary['gemini'] as Map)
         : <String, dynamic>{};
+    final companyPixSummary = integrationsSummary['companyPix'] is Map
+        ? Map<String, dynamic>.from(integrationsSummary['companyPix'] as Map)
+        : <String, dynamic>{};
     final pixConfigured =
-        integrationsSummary['pixConfigured'] == true || empresa['pixConfigured'] == true;
+        companyPixSummary['configured'] == true ||
+        integrationsSummary['pixConfigured'] == true ||
+        empresa['pixConfigured'] == true;
     final asaasConfigured = asaasSummary['configured'] == true;
     final asaasEnv = (asaasSummary['environment'] ?? 'SANDBOX').toString();
     final asaasStatus = asaasSummary['connectionStatus']?.toString();
@@ -1739,9 +1879,9 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                 ),
               ],
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
 
-            // Informações Contratuais e Contato
+            // Informações Contratuais Compactas
             Row(
               children: [
                 const Icon(Icons.person_outline_rounded, size: 14, color: Color(0xFF94A3B8)),
@@ -1749,138 +1889,114 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                 Expanded(
                   child: Text(
                     empresa['adminContactName'] ?? 'Contato não cadastrado',
-                    style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11.5),
                   ),
                 ),
+                const SizedBox(width: 8),
+                Icon(
+                  isRateConfigured ? Icons.receipt_long_rounded : Icons.warning_amber_rounded,
+                  size: 13,
+                  color: isRateConfigured ? const Color(0xFFD8B4FE) : const Color(0xFFFBBF24),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  isRateConfigured
+                      ? 'Taxa ${(feePercent as num).toStringAsFixed(2)}%'
+                      : 'Sem taxa',
+                  style: TextStyle(
+                    color: isRateConfigured ? const Color(0xFFD8B4FE) : const Color(0xFFFBBF24),
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(width: 10),
                 const Icon(Icons.people_alt_rounded, size: 14, color: Color(0xFF94A3B8)),
                 const SizedBox(width: 4),
-                Text('${empresa['userCount'] ?? 0} usuários', style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
+                Text('${empresa['userCount'] ?? 0}', style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11.5)),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
 
-            // Card da Taxa Lumora
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0D0714),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: isRateConfigured ? const Color(0xFFA855F7).withOpacity(0.4) : const Color(0xFFFBBF24).withOpacity(0.35),
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    isRateConfigured ? Icons.receipt_long_rounded : Icons.warning_amber_rounded,
-                    color: isRateConfigured ? const Color(0xFFA855F7) : const Color(0xFFFBBF24),
-                    size: 24,
+            // Barra enxuta em 1 linha: Entrar Admin, APIs, Config, Mais
+            Row(
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFA855F7),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: const Icon(Icons.support_agent_rounded, size: 14),
+                    label: const Text(
+                      'Entrar Admin',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                    ),
+                    onPressed: () => _acessarComoAdminSuporte(empresa),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          isRateConfigured
-                              ? 'Remuneração Lumora Caixa Real: ${(feePercent as num).toStringAsFixed(2)}%'
-                              : 'Contrato não configurado',
-                          style: TextStyle(
-                            color: isRateConfigured ? Colors.white : const Color(0xFFFBBF24),
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  flex: 2,
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: Color(0xFF34D399)),
+                      foregroundColor: const Color(0xFF34D399),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onPressed: () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => PainelProprietarioIntegracoes(initialCompany: empresa),
+                        ),
+                      );
+                      if (mounted) _carregarDados();
+                    },
+                    child: const Text('APIs', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  flex: 2,
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: Color(0xFFA855F7)),
+                      foregroundColor: const Color(0xFFD8B4FE),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onPressed: () {
+                      final compId = empresa['id']?.toString();
+                      if (compId == null || compId.isEmpty) return;
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => TelaConfigOperacionalEmpresa(
+                            companyId: compId,
+                            companyName: (empresa['tradeName'] ?? empresa['name'] ?? '').toString(),
+                            apiService: _api,
                           ),
                         ),
-                        if (isRateConfigured && currentRate?['effectiveFrom'] != null)
-                          Text(
-                            'Vigência: a partir de ${_dateFormat.format(DateTime.parse(currentRate['effectiveFrom']))}',
-                            style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
-                          )
-                        else if (isRateConfigured)
-                          const Text(
-                            'Incidência apenas sobre valores efetivamente pagos (regime de caixa real).',
-                            style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
-                          )
-                        else
-                          const Text('Sem cobrança ativa até configuração contratual.', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
-                      ],
-                    ),
+                      );
+                    },
+                    child: const Text('Config', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
                   ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-
-            // Barra enxuta de ações: no máximo 3 botões principais + "Mais" (Dark Purple)
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              alignment: WrapAlignment.end,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFA855F7),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  icon: const Icon(Icons.support_agent_rounded, size: 15),
-                  label: const Text('Entrar Admin', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                  onPressed: () => _acessarComoAdminSuporte(empresa),
                 ),
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: Color(0xFF34D399)),
-                    foregroundColor: const Color(0xFF34D399),
-                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  icon: const Icon(Icons.hub_rounded, size: 15),
-                  label: const Text('APIs & Webhook', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                  onPressed: () async {
-                    await Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => PainelProprietarioIntegracoes(initialCompany: empresa),
-                      ),
-                    );
-                    if (mounted) _carregarDados();
-                  },
-                ),
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: Color(0xFFA855F7)),
-                    foregroundColor: const Color(0xFFD8B4FE),
-                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  icon: const Icon(Icons.tune_rounded, size: 15),
-                  label: const Text('Configurar', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                  onPressed: () {
-                    final compId = empresa['id']?.toString();
-                    if (compId == null || compId.isEmpty) return;
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => TelaConfigOperacionalEmpresa(
-                          companyId: compId,
-                          companyName: (empresa['tradeName'] ?? empresa['name'] ?? '').toString(),
-                          apiService: _api,
-                        ),
-                      ),
-                    );
-                  },
-                ),
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
+                const SizedBox(width: 6),
+                IconButton(
+                  tooltip: 'Mais ações',
+                  style: IconButton.styleFrom(
                     side: const BorderSide(color: Color(0xFF475569)),
                     foregroundColor: Colors.white70,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
-                  icon: const Icon(Icons.more_horiz_rounded, size: 16),
-                  label: const Text('Mais', style: TextStyle(fontSize: 12)),
+                  icon: const Icon(Icons.more_horiz_rounded, size: 18),
                   onPressed: () => _abrirMenuMaisEmpresa(empresa),
                 ),
               ],
@@ -2083,11 +2199,337 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                   subtitle: 'Consultar usuários por perfil e histórico completo da taxa',
                   onTap: () => _abrirDetalhesEmpresa(compId),
                 ),
+                if (empresa['classification'] == 'TEST_DEMO')
+                  buildOption(
+                    icon: Icons.delete_forever_rounded,
+                    color: const Color(0xFFEF4444),
+                    title: 'Excluir Empresa (Teste)',
+                    subtitle: 'Remove definitivamente este registro TEST_DEMO e seus vínculos',
+                    onTap: () => _confirmarExcluirEmpresaTeste(empresa),
+                  ),
               ],
             ),
           ),
         );
       },
+    );
+  }
+
+  Future<void> _confirmarExcluirEmpresaTeste(Map<String, dynamic> empresa) async {
+    final compId = empresa['id']?.toString() ?? '';
+    final compName = (empresa['tradeName'] ?? empresa['name'] ?? 'Empresa Teste').toString();
+    if (compId.isEmpty || empresa['classification'] != 'TEST_DEMO') return;
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF160D24),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: Colors.redAccent.withOpacity(0.55)),
+        ),
+        title: const Row(
+          children: [
+            Icon(Icons.delete_forever_rounded, color: Colors.redAccent),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Excluir Empresa TEST_DEMO',
+                style: TextStyle(color: Colors.white, fontSize: 16),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Confirma a exclusão definitiva de "$compName"? Todos os dados fictícios vinculados a esta empresa de teste serão removidos permanentemente.',
+          style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancelar', style: TextStyle(color: Color(0xFF94A3B8))),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFEF4444),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Excluir Definitivamente'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    final authed = await _garantirStepUpAuth('Exclusão definitiva de empresa TEST_DEMO ($compName)');
+    if (!authed || !mounted) return;
+
+    try {
+      await _api.deleteTestDemoCompany(compId, stepUpToken: _stepUpToken);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Empresa de teste "$compName" excluída com auditoria.'),
+          backgroundColor: const Color(0xFF10B981),
+        ),
+      );
+      _carregarDados();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Erro ao excluir: $e'), backgroundColor: Colors.redAccent),
+      );
+    }
+  }
+
+  Future<void> _abrirModalLimparEmpresasTeste() async {
+    bool carregando = true;
+    String? erro;
+    List<Map<String, dynamic>> readyList = [];
+    List<Map<String, dynamic>> legacyList = [];
+    final Set<String> selectedIds = {};
+    bool executando = false;
+
+    Future<void> loadPreview(StateSetter setModalState) async {
+      setModalState(() {
+        carregando = true;
+        erro = null;
+      });
+      try {
+        final res = await _api.getTestDemoCleanupPreview();
+        final rRaw = (res['readyToPurge'] as List?) ?? [];
+        final lRaw = (res['legacyOperationalCandidates'] as List?) ?? [];
+        readyList = rRaw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+        legacyList = lRaw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+        selectedIds
+          ..clear()
+          ..addAll(readyList.map((e) => e['id'].toString()));
+        setModalState(() => carregando = false);
+      } catch (e) {
+        setModalState(() {
+          erro = e.toString().replaceFirst('Exception: ', '');
+          carregando = false;
+        });
+      }
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dialogCtx, setModalState) {
+          if (carregando && erro == null && readyList.isEmpty && legacyList.isEmpty) {
+            Future.microtask(() => loadPreview(setModalState));
+          }
+          return AlertDialog(
+            backgroundColor: const Color(0xFF160D24),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: const Color(0xFFA855F7).withOpacity(0.5)),
+            ),
+            title: const Row(
+              children: [
+                Icon(Icons.cleaning_services_rounded, color: Color(0xFFF59E0B)),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Limpar Empresas de Teste',
+                    style: TextStyle(color: Colors.white, fontSize: 16.5, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 460,
+              child: carregando
+                  ? const SizedBox(
+                      height: 160,
+                      child: Center(child: CircularProgressIndicator(color: Color(0xFFA855F7))),
+                    )
+                  : erro != null
+                      ? Text(erro!, style: const TextStyle(color: Colors.redAccent, fontSize: 13))
+                      : SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Prontas para exclusão (TEST_DEMO: ${readyList.length})',
+                                style: const TextStyle(
+                                  color: Color(0xFFD8B4FE),
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              if (readyList.isEmpty)
+                                const Padding(
+                                  padding: EdgeInsets.only(bottom: 12),
+                                  child: Text(
+                                    'Nenhuma empresa TEST_DEMO pronta para expurgo.',
+                                    style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                                  ),
+                                )
+                              else
+                                ...readyList.map((c) {
+                                  final cid = c['id'].toString();
+                                  final counts = (c['counts'] as Map?) ?? {};
+                                  final checked = selectedIds.contains(cid);
+                                  return CheckboxListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    activeColor: const Color(0xFFEF4444),
+                                    value: checked,
+                                    onChanged: executando
+                                        ? null
+                                        : (v) => setModalState(() {
+                                              if (v == true) {
+                                                selectedIds.add(cid);
+                                              } else {
+                                                selectedIds.remove(cid);
+                                              }
+                                            }),
+                                    title: Text(
+                                      c['tradeName']?.toString().trim().isNotEmpty == true
+                                          ? '${c['tradeName']} (${c['name']})'
+                                          : c['name'].toString(),
+                                      style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600),
+                                    ),
+                                    subtitle: Text(
+                                      '${counts['users'] ?? 0} usu. • ${counts['clients'] ?? 0} fichas • ${counts['sales'] ?? 0} vendas • ${counts['creditAgreements'] ?? 0} carnês',
+                                      style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                                    ),
+                                  );
+                                }),
+                              const Divider(color: Color(0xFF2A1B3D), height: 22),
+                              Text(
+                                'Candidatas Legadas (OPERATIONAL com nome de teste: ${legacyList.length})',
+                                style: const TextStyle(
+                                  color: Color(0xFFFBBF24),
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              const Text(
+                                'Protegidas contra exclusão automática. Reclassifique manualmente para TEST_DEMO apenas se confirmar que são fictícias.',
+                                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                              ),
+                              const SizedBox(height: 8),
+                              if (legacyList.isEmpty)
+                                const Text(
+                                  'Nenhuma candidata legada pendente.',
+                                  style: TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                                )
+                              else
+                                ...legacyList.map((c) {
+                                  final cid = c['id'].toString();
+                                  final counts = (c['counts'] as Map?) ?? {};
+                                  return Container(
+                                    margin: const EdgeInsets.only(bottom: 8),
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF0D0714),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(color: const Color(0xFFF59E0B).withOpacity(0.4)),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                c['name'].toString(),
+                                                style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                                              ),
+                                              Text(
+                                                '${counts['users'] ?? 0} usu. • ${counts['clients'] ?? 0} fichas • ${counts['sales'] ?? 0} vendas',
+                                                style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 10.5),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        TextButton(
+                                          onPressed: executando
+                                              ? null
+                                              : () async {
+                                                  await _api.updateSuperAdminCompanySettings(cid, {
+                                                    'classification': 'TEST_DEMO',
+                                                  });
+                                                  await loadPreview(setModalState);
+                                                },
+                                          child: const Text(
+                                            'Tornar TEST_DEMO',
+                                            style: TextStyle(color: Color(0xFFFBBF24), fontSize: 11, fontWeight: FontWeight.bold),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }),
+                            ],
+                          ),
+                        ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: executando ? null : () => Navigator.of(ctx).pop(),
+                child: const Text('Fechar', style: TextStyle(color: Color(0xFF94A3B8))),
+              ),
+              if (!carregando && selectedIds.isNotEmpty)
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFEF4444),
+                    foregroundColor: Colors.white,
+                  ),
+                  icon: executando
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.delete_forever_rounded, size: 16),
+                  label: Text('Excluir Selecionadas (${selectedIds.length})'),
+                  onPressed: executando
+                      ? null
+                      : () async {
+                          final authed = await _garantirStepUpAuth(
+                            'Exclusão definitiva em lote de ${selectedIds.length} empresa(s) TEST_DEMO',
+                          );
+                          if (!authed) return;
+                          setModalState(() => executando = true);
+                          try {
+                            final out = await _api.purgeTestDemoCompanies(
+                              selectedIds.toList(),
+                              stepUpToken: _api.stepUpToken,
+                            );
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                            _carregarDados();
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    '${out['purgedCount'] ?? selectedIds.length} empresa(s) TEST_DEMO excluída(s) com segurança.',
+                                  ),
+                                  backgroundColor: const Color(0xFF10B981),
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            setModalState(() => executando = false);
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('Erro no expurgo: $e'), backgroundColor: Colors.redAccent),
+                              );
+                            }
+                          }
+                        },
+                ),
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -2110,9 +2552,9 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
           decoration: BoxDecoration(
-            color: const Color(0xFF1E293B),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: const Color(0xFF334155)),
+            color: const Color(0xFF160D24),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: const Color(0xFF2D1B4E)),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -2125,7 +2567,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
               ),
               Switch(
                 value: _ocultarTestesAuditoria,
-                activeColor: const Color(0xFF38BDF8),
+                activeColor: const Color(0xFFA855F7),
                 onChanged: (val) {
                   setState(() => _ocultarTestesAuditoria = val);
                   _carregarDados();
@@ -2145,12 +2587,12 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
               margin: const EdgeInsets.only(bottom: 10),
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
-                color: const Color(0xFF1E293B),
+                color: const Color(0xFF160D24),
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
                   color: isTestEvent
-                      ? const Color(0xFFF59E0B).withOpacity(0.35)
-                      : const Color(0xFF334155),
+                      ? const Color(0xFFF59E0B).withOpacity(0.4)
+                      : const Color(0xFF2D1B4E),
                 ),
               ),
               child: Column(
@@ -2164,12 +2606,12 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF38BDF8).withOpacity(0.15),
+                              color: const Color(0xFFA855F7).withOpacity(0.18),
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
                               log['action'] ?? '',
-                              style: const TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 11),
+                              style: const TextStyle(color: Color(0xFFD8B4FE), fontWeight: FontWeight.bold, fontSize: 11),
                             ),
                           ),
                           if (isTestEvent) ...[
@@ -2265,10 +2707,10 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
+        color: const Color(0xFF160D24),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: isGranted ? const Color(0xFF38BDF8).withOpacity(0.4) : const Color(0xFF334155),
+          color: isGranted ? const Color(0xFFA855F7).withOpacity(0.45) : const Color(0xFF2D1B4E),
         ),
       ),
       child: Row(
@@ -2276,7 +2718,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
         children: [
           Icon(
             isGranted ? Icons.check_circle_rounded : Icons.cancel_outlined,
-            color: isGranted ? const Color(0xFF38BDF8) : const Color(0xFF64748B),
+            color: isGranted ? const Color(0xFFA855F7) : const Color(0xFF64748B),
             size: 24,
           ),
           const SizedBox(width: 12),

@@ -10,6 +10,11 @@ import {
 } from '../middleware/authMiddleware';
 import { recordOperationalAuditEvent } from '../services/operationalAuditService';
 import { isConfirmedTestCompany } from '../constants/companyClassification';
+import {
+  getTestDemoCleanupPreview,
+  purgeTestDemoCompany,
+  purgeTestDemoCompaniesBatch,
+} from '../services/companyPurgeService';
 
 const router = Router();
 
@@ -357,6 +362,82 @@ router.get(
   }
 );
 
+// Pré-visualização de limpeza segura de empresas TEST_DEMO e candidatas legadas
+router.get(
+  '/companies/test-demo/cleanup-preview',
+  authenticateToken,
+  requireCapability(['CONTRACT_MANAGEMENT']),
+  async (_req: AuthRequest, res: Response) => {
+    try {
+      const preview = await getTestDemoCleanupPreview();
+      return res.json(preview);
+    } catch (error: any) {
+      console.error('Erro ao listar prévia de limpeza TEST_DEMO:', error);
+      return res.status(error?.status || 500).json({
+        error: error?.error || 'CLEANUP_PREVIEW_ERROR',
+        message: error?.message || 'Erro ao gerar prévia de limpeza de empresas de teste.',
+      });
+    }
+  }
+);
+
+// Exclusão definitiva em lote de empresas classificadas exclusivamente como TEST_DEMO
+router.post(
+  '/companies/test-demo/purge',
+  authenticateToken,
+  requireCapability('CONTRACT_MANAGEMENT'),
+  requireStepUpAuth,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const companyIds = Array.isArray(req.body?.companyIds) ? req.body.companyIds : [];
+      const result = await purgeTestDemoCompaniesBatch({
+        companyIds,
+        actorUserId: req.user!.id,
+        actorName: req.user!.name || 'SuperAdmin',
+        ipAddress: req.ip || null,
+      });
+      return res.json(result);
+    } catch (error: any) {
+      if (error?.status) {
+        return res.status(error.status).json({
+          error: error.error || 'PURGE_BLOCKED',
+          message: error.message,
+        });
+      }
+      console.error('Erro ao excluir empresas TEST_DEMO em lote:', error);
+      return res.status(500).json({ error: 'Erro interno ao excluir empresas de teste.' });
+    }
+  }
+);
+
+// Exclusão definitiva individual de empresa classificada exclusivamente como TEST_DEMO
+router.delete(
+  '/companies/:id',
+  authenticateToken,
+  requireCapability('CONTRACT_MANAGEMENT'),
+  requireStepUpAuth,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const result = await purgeTestDemoCompany({
+        companyId: String(req.params.id || ''),
+        actorUserId: req.user!.id,
+        actorName: req.user!.name || 'SuperAdmin',
+        ipAddress: req.ip || null,
+      });
+      return res.json(result);
+    } catch (error: any) {
+      if (error?.status) {
+        return res.status(error.status).json({
+          error: error.error || 'PURGE_BLOCKED',
+          message: error.message,
+        });
+      }
+      console.error('Erro ao excluir empresa TEST_DEMO:', error);
+      return res.status(500).json({ error: 'Erro interno ao excluir empresa de teste.' });
+    }
+  }
+);
+
 // Detalhes completos da empresa (com histórico de taxas e auditoria)
 router.get(
   '/companies/:id',
@@ -484,6 +565,7 @@ router.post(
         adminContactPhone,
         contractNotes,
         planLimit,
+        classification,
         initialRatePercentage,
         initialRateReason,
         initialRateEffectiveFrom,
@@ -503,6 +585,11 @@ router.post(
         }
       }
 
+      const normalizedClassification =
+        classification === 'TEST_DEMO' || classification === 'OPERATIONAL'
+          ? classification
+          : 'OPERATIONAL';
+
       const company = await prisma.company.create({
         data: {
           name: name.trim(),
@@ -515,6 +602,7 @@ router.post(
           contractNotes: contractNotes ? contractNotes.trim() : null,
           planLimit: typeof planLimit === 'number' && planLimit > 0 ? planLimit : 500,
           platformFeeBps: initialRatePercentage !== undefined && initialRatePercentage !== null ? Math.round(Number(initialRatePercentage) * 100) : 250,
+          classification: normalizedClassification,
           status: 'ACTIVE',
           commercialStatus: 'ACTIVE',
           isActive: true,

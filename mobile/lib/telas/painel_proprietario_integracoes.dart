@@ -27,8 +27,6 @@ class _PainelProprietarioIntegracoesState
   late TabController _tabController;
 
   bool _carregando = false;
-  String? _stepUpToken;
-  DateTime? _stepUpExpiresAt;
 
   List<Map<String, dynamic>> _empresas = [];
   Map<String, dynamic>? _empresaSelecionada;
@@ -36,10 +34,7 @@ class _PainelProprietarioIntegracoesState
   List<Map<String, dynamic>> _integracoes = [];
   List<Map<String, dynamic>> _catalogos = [];
   List<Map<String, dynamic>> _companySharedServices = [];
-  Map<String, dynamic>? _platformOverview;
-  Map<String, dynamic>? _companyOverview;
   Map<String, dynamic>? _companyUnlinkedUsage;
-  String? _period;
   Map<String, dynamic>? _harnessReport;
   Map<String, dynamic>? _liveReadinessReport;
   Map<String, dynamic>? _exclusiveIntegrations;
@@ -68,10 +63,8 @@ class _PainelProprietarioIntegracoesState
     super.dispose();
   }
 
-  bool get _temStepUpAtivo =>
-      _stepUpToken != null &&
-      _stepUpExpiresAt != null &&
-      _stepUpExpiresAt!.isAfter(DateTime.now());
+  String? get _stepUpToken => _api.stepUpToken;
+  bool get _temStepUpAtivo => _api.hasValidStepUpSession;
 
   bool get _ambienteAutorizadoParaHomologacao =>
       _liveReadinessReport?['homologationTargetSafety']?['safe'] == true;
@@ -102,11 +95,6 @@ class _PainelProprietarioIntegracoesState
         cats = await _api.getIntegrationCatalogs();
       } catch (_) {}
 
-      Map<String, dynamic>? platformOverview;
-      try {
-        platformOverview = await _api.getPlatformIntegrationsOverview();
-      } catch (_) {}
-
       Map<String, dynamic>? selected = _empresaSelecionada;
       if (selected != null) {
         final selId = selected['id']?.toString();
@@ -135,7 +123,6 @@ class _PainelProprietarioIntegracoesState
         setState(() {
           _empresas = empresas;
           _catalogos = cats;
-          _platformOverview = platformOverview;
           _empresaSelecionada = selected;
           _liveReadinessReport = readiness;
         });
@@ -154,9 +141,7 @@ class _PainelProprietarioIntegracoesState
   Future<void> _carregarIntegracoesEmpresa(String companyId) async {
     List<Map<String, dynamic>> list = [];
     List<Map<String, dynamic>> shared = [];
-    Map<String, dynamic>? overview;
     Map<String, dynamic>? unlinked;
-    String? period;
     Map<String, dynamic>? readiness;
     Map<String, dynamic>? exclusive;
     Map<String, dynamic>? apiUsage;
@@ -169,9 +154,7 @@ class _PainelProprietarioIntegracoesState
       shared = (payload['sharedServices'] as List? ?? [])
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
-      overview = payload['overview'] as Map<String, dynamic>?;
       unlinked = payload['unlinkedUsage'] as Map<String, dynamic>?;
-      period = payload['period']?.toString();
     } catch (_) {}
 
     try {
@@ -190,9 +173,7 @@ class _PainelProprietarioIntegracoesState
       setState(() {
         _integracoes = list;
         _companySharedServices = shared;
-        _companyOverview = overview;
         _companyUnlinkedUsage = unlinked;
-        _period = period;
         if (readiness != null) _liveReadinessReport = readiness;
         _exclusiveIntegrations = exclusive;
         _companyApiUsage = apiUsage;
@@ -241,11 +222,14 @@ class _PainelProprietarioIntegracoesState
       builder: (ctx) => _ControllerDisposer(
         controllers: [senhaController],
         child: AlertDialog(
-          backgroundColor: const Color(0xFF1E293B),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          backgroundColor: const Color(0xFF160D24),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: const Color(0xFFA855F7).withOpacity(0.45)),
+          ),
           title: const Row(
             children: [
-              Icon(Icons.security_rounded, color: Color(0xFF38BDF8)),
+              Icon(Icons.security_rounded, color: Color(0xFFA855F7)),
               SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -277,7 +261,7 @@ class _PainelProprietarioIntegracoesState
                       labelText: 'Sua Senha',
                       labelStyle: const TextStyle(color: Color(0xFF94A3B8)),
                       filled: true,
-                      fillColor: const Color(0xFF0F172A),
+                      fillColor: const Color(0xFF0D0714),
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                     ),
                     validator: (val) =>
@@ -294,17 +278,16 @@ class _PainelProprietarioIntegracoesState
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF0284C7),
+                backgroundColor: const Color(0xFFA855F7),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
               onPressed: () async {
                 if (formKey.currentState?.validate() ?? false) {
                   try {
                     final pwd = senhaController.text;
-                    final resp = await _api.ownerStepUpAuth(pwd);
+                    await _api.ownerStepUpAuth(pwd);
                     senhaController.clear();
-                    _stepUpToken = (resp['stepUpToken'] ?? resp['token']) as String?;
-                    _stepUpExpiresAt = DateTime.parse(resp['expiresAt']);
+                    if (mounted) setState(() {});
                     if (ctx.mounted) Navigator.pop(ctx, true);
                   } catch (e) {
                     _mostrarErro('Falha na autenticação: $e');
@@ -1262,6 +1245,8 @@ class _PainelProprietarioIntegracoesState
         bottom: TabBar(
           controller: _tabController,
           indicatorColor: const Color(0xFFA855F7),
+          labelColor: const Color(0xFFD8B4FE),
+          unselectedLabelColor: const Color(0xFF94A3B8),
           tabs: const [
             Tab(icon: Icon(Icons.hub_rounded), text: 'Catálogo & Chaves'),
             Tab(icon: Icon(Icons.fact_check_rounded), text: 'Homologação Sandbox'),
@@ -1395,11 +1380,13 @@ class _PainelProprietarioIntegracoesState
 
   Widget _buildCatalogoTab() {
     final compId = _empresaSelecionada?['id']?.toString();
+    final hasAdvancedItems =
+        (_companyUnlinkedUsage != null && _companyUnlinkedUsage!['hasUnlinkedRecords'] == true) ||
+            _catalogos.isNotEmpty;
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        _buildPlatformOverviewCard(),
-        _buildCompanyConsumptionSummary(),
         if (compId != null && compId.isNotEmpty)
           ApiUsageBarCard(
             usageData: _companyApiUsage,
@@ -1409,9 +1396,37 @@ class _PainelProprietarioIntegracoesState
             onEditLimits: () => _openEditApiLimitsModal(compId),
           ),
         _buildLumoraExclusiveApisSection(),
-        if (_companyUnlinkedUsage != null && _companyUnlinkedUsage!['hasUnlinkedRecords'] == true)
-          _buildUnlinkedUsageCard(_companyUnlinkedUsage!),
-        ..._catalogos.map((cat) => _buildCategoriaCard(cat)),
+        if (hasAdvancedItems)
+          Theme(
+            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+            child: Container(
+              margin: const EdgeInsets.only(top: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF160D24),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFF2D1B4E)),
+              ),
+              child: ExpansionTile(
+                initiallyExpanded: false,
+                iconColor: const Color(0xFFD8B4FE),
+                collapsedIconColor: const Color(0xFF94A3B8),
+                title: const Text(
+                  'Governança Avançada (Tarifas e Catálogo)',
+                  style: TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.bold),
+                ),
+                subtitle: const Text(
+                  'Provedores globais, custos unitários e consumo sem vínculo direto',
+                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                ),
+                childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                children: [
+                  if (_companyUnlinkedUsage != null && _companyUnlinkedUsage!['hasUnlinkedRecords'] == true)
+                    _buildUnlinkedUsageCard(_companyUnlinkedUsage!),
+                  ..._catalogos.map((cat) => _buildCategoriaCard(cat)),
+                ],
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -2555,180 +2570,6 @@ class _PainelProprietarioIntegracoesState
     }
   }
 
-  Widget _buildCompanyConsumptionSummary() {
-    if (_companyOverview == null) return const SizedBox.shrink();
-    final units = _companyOverview!['totalUnitsUsed'] ?? 0;
-    final spent = _companyOverview!['totalSpentFormatted'] ?? r'R$ 0,00';
-    final active = _companyOverview!['activeIntegrationsCount'] ?? 0;
-    final compName = _empresaSelecionada?['name'] ?? 'Empresa';
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFF0284C7).withOpacity(0.4)),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Consumo de $compName',
-                  style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  'Requisições no mês: $units un. • Gastos: $spent',
-                  style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
-                ),
-              ],
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: const Color(0xFF0284C7).withOpacity(0.2),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Text(
-              '$active Ativas',
-              style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 10, fontWeight: FontWeight.bold),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPlatformOverviewCard() {
-    final totalComp = _platformOverview?['totalCompanies'] ?? _empresas.length;
-    final totalUnits = _platformOverview?['totalUnitsUsedThisMonth'] ?? 0;
-    final totalSpentFormatted = _platformOverview?['totalSpentFormatted'] ?? r'R$ 0,00';
-    final periodStr = _platformOverview?['period'] ?? _period ?? 'Mês Atual';
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0F172A),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFF38BDF8).withOpacity(0.3)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Row(
-                children: [
-                  Icon(Icons.public_rounded, color: Color(0xFF38BDF8), size: 18),
-                  SizedBox(width: 8),
-                  Text(
-                    'Visão Geral das APIs (Plataforma)',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF38BDF8).withOpacity(0.15),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  periodStr,
-                  style: const TextStyle(
-                    color: Color(0xFF38BDF8),
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1E293B),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('Empresas', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10)),
-                      const SizedBox(height: 2),
-                      Text(
-                        '$totalComp',
-                        style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1E293B),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('Requisições Mês', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10)),
-                      const SizedBox(height: 2),
-                      Text(
-                        '$totalUnits un.',
-                        style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 14, fontWeight: FontWeight.bold),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1E293B),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('Gasto Total', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10)),
-                      const SizedBox(height: 2),
-                      Text(
-                        totalSpentFormatted,
-                        style: const TextStyle(color: Color(0xFF10B981), fontSize: 14, fontWeight: FontWeight.bold),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildRealServiceStatusBadge(String level, String label) {
     Color bg;
     Color fg;
@@ -3863,7 +3704,7 @@ class _PainelProprietarioIntegracoesState
                   SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'Em uso operacional: A chave do cofre é resolvida pelo backend para buscas reais e radar de eventos (/api/events/search-city).',
+                      'Em uso operacional: A chave do cofre é resolvida pelo backend para buscas reais e radar de eventos (POST /api/events/search e GET /api/events/state-radar).',
                       style: TextStyle(color: Color(0xFF34D399), fontSize: 11),
                     ),
                   ),
@@ -4392,12 +4233,14 @@ class _PainelProprietarioIntegracoesState
     final bool safetyLocked = _liveReadinessReport?['productionSafetyLocked'] ?? true;
     final String safetySummary = _liveReadinessReport?['summary']?.toString() ??
         'Modo LIVE permanece rigorosamente DISABLED. A ativação dependerá de autorização explícita posterior.';
+    final rawChecklist = _liveReadinessReport?['requirementsChecklist'] as List?;
 
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
+        color: const Color(0xFF160D24),
         borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFF2D1B4E)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -4432,20 +4275,33 @@ class _PainelProprietarioIntegracoesState
                 ),
               ),
             ),
-          _buildCheckItem('Armazenamento em Vault Criptografado (AES-256-GCM)', true),
-          _buildCheckItem('Isolamento Multi-Tenant e Zero Fallback Silencioso', true),
-          _buildCheckItem('Guarda Dinâmica de Produção LIVE (Safety Lock)', safetyLocked),
-          _buildCheckItem('Proteção do Banco Operacional contra Escritas de Teste', true),
-          _buildCheckItem('Autenticação Reforçada (Step-Up Auth) e Auditoria', true),
-          _buildCheckItem('Aprovação Cadastral no Portal Asaas (Proprietário)', false),
-          _buildCheckItem('Definição Contratual: Contas Próprias vs Subcontas', false),
-          _buildCheckItem('WhatsApp Business Oficial Onboarding (Proprietário)', false),
+          if (rawChecklist != null && rawChecklist.isNotEmpty)
+            ...rawChecklist.map((raw) {
+              final entry = Map<String, dynamic>.from(raw as Map);
+              final label = entry['item']?.toString() ?? 'Item de Prontidão';
+              final st = entry['status']?.toString() ?? '';
+              final done = st == 'IMPLEMENTED' ||
+                  st == 'HOMOLOGATION_ENV_READY' ||
+                  st == 'OPERATIONAL_DB_PROTECTED';
+              return _buildCheckItem(label, done);
+            })
+          else ...[
+            _buildCheckItem('Armazenamento em Vault Criptografado (AES-256-GCM)', true),
+            _buildCheckItem('Isolamento Multi-Tenant e Zero Fallback Silencioso', true),
+            _buildCheckItem('Guarda Dinâmica de Produção LIVE (Safety Lock)', safetyLocked),
+            _buildCheckItem('Proteção do Banco Operacional contra Escritas de Teste', true),
+            _buildCheckItem('Autenticação Reforçada (Step-Up Auth) e Auditoria', true),
+            _buildCheckItem('Aprovação Cadastral no Portal Asaas (Proprietário)', false),
+            _buildCheckItem('Definição Contratual: Contas Próprias vs Subcontas', false),
+            _buildCheckItem('WhatsApp Business Oficial Onboarding (Proprietário)', false),
+          ],
           const SizedBox(height: 8),
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: const Color(0xFF0F172A),
+              color: const Color(0xFF0D0714),
               borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFF2D1B4E)),
             ),
             child: Row(
               children: [

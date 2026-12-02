@@ -30,6 +30,9 @@ class _PainelProprietarioSuporteContinuidadeState
   void initState() {
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
+    _tabController.addListener(() {
+      if (mounted) setState(() {});
+    });
     _carregarDados();
   }
 
@@ -131,8 +134,8 @@ class _PainelProprietarioSuporteContinuidadeState
                         ),
                         DropdownButton<String>(
                           value: statusSelecionado,
-                          dropdownColor: const Color(0xFF1E293B),
-                          style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 12, fontWeight: FontWeight.bold),
+                          dropdownColor: const Color(0xFF160D24),
+                          style: const TextStyle(color: Color(0xFFD8B4FE), fontSize: 12, fontWeight: FontWeight.bold),
                           items: const [
                             DropdownMenuItem(value: 'OPEN', child: Text('ABERTO')),
                             DropdownMenuItem(value: 'WAITING_COMPANY', child: Text('AGUARDANDO CLIENTE')),
@@ -204,7 +207,7 @@ class _PainelProprietarioSuporteContinuidadeState
                               decoration: BoxDecoration(
                                 color: isInternal
                                     ? const Color(0xFF451A03) // Âmbar escuro para notas internas
-                                    : (isSupport ? const Color(0xFF1E3A5F) : const Color(0xFF0D9488)),
+                                    : (isSupport ? const Color(0xFF2A1B3D) : const Color(0xFF0D9488)),
                                 borderRadius: BorderRadius.circular(12),
                                 border: isInternal ? Border.all(color: Colors.amberAccent.withOpacity(0.5)) : null,
                               ),
@@ -283,7 +286,7 @@ class _PainelProprietarioSuporteContinuidadeState
                               ),
                               const SizedBox(width: 8),
                               IconButton(
-                                icon: Icon(Icons.send_rounded, color: notaInterna ? Colors.amberAccent : const Color(0xFF38BDF8)),
+                                icon: Icon(Icons.send_rounded, color: notaInterna ? Colors.amberAccent : const Color(0xFFA855F7)),
                                 onPressed: () async {
                                   final txt = msgCtrl.text.trim();
                                   if (txt.isEmpty) return;
@@ -393,7 +396,7 @@ class _PainelProprietarioSuporteContinuidadeState
               child: const Text('Cancelar', style: TextStyle(color: Color(0xFF94A3B8))),
             ),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF38BDF8), foregroundColor: const Color(0xFF0F172A)),
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFA855F7), foregroundColor: Colors.white),
               onPressed: enviando
                   ? null
                   : () async {
@@ -474,14 +477,24 @@ class _PainelProprietarioSuporteContinuidadeState
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF0F172A),
+      backgroundColor: const Color(0xFF0D0714),
       appBar: AppBar(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: const Color(0xFF160D24),
+        foregroundColor: Colors.white,
         title: const Text('Central de Suporte & Continuidade', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh_rounded, color: Colors.white70),
+            tooltip: 'Atualizar',
+            onPressed: _carregarDados,
+          ),
+        ],
         bottom: TabBar(
           controller: _tabController,
-          indicatorColor: const Color(0xFF38BDF8),
-          labelColor: const Color(0xFF38BDF8),
+          isScrollable: true,
+          tabAlignment: TabAlignment.start,
+          indicatorColor: const Color(0xFFA855F7),
+          labelColor: const Color(0xFFD8B4FE),
           unselectedLabelColor: const Color(0xFF94A3B8),
           tabs: const [
             Tab(icon: Icon(Icons.confirmation_number_rounded, size: 20), text: 'Chamados'),
@@ -492,7 +505,7 @@ class _PainelProprietarioSuporteContinuidadeState
         ),
       ),
       body: _carregando
-          ? const Center(child: CircularProgressIndicator(color: Color(0xFF38BDF8)))
+          ? const Center(child: CircularProgressIndicator(color: Color(0xFFA855F7)))
           : TabBarView(
               controller: _tabController,
               children: [
@@ -504,8 +517,8 @@ class _PainelProprietarioSuporteContinuidadeState
             ),
       floatingActionButton: _tabController.index == 1
           ? FloatingActionButton.extended(
-              backgroundColor: const Color(0xFF38BDF8),
-              foregroundColor: const Color(0xFF0F172A),
+              backgroundColor: const Color(0xFFA855F7),
+              foregroundColor: Colors.white,
               icon: const Icon(Icons.add_moderator_rounded),
               label: const Text('Solicitar Acesso', style: TextStyle(fontWeight: FontWeight.bold)),
               onPressed: _abrirModalSolicitarAcesso,
@@ -542,8 +555,8 @@ class _PainelProprietarioSuporteContinuidadeState
                 style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
               ),
               trailing: Chip(
-                label: Text(c['status'] ?? '', style: TextStyle(color: isClosed ? Colors.green : const Color(0xFF38BDF8), fontSize: 10, fontWeight: FontWeight.bold)),
-                backgroundColor: const Color(0xFF0F172A),
+                label: Text(c['status'] ?? '', style: TextStyle(color: isClosed ? Colors.green : const Color(0xFFD8B4FE), fontSize: 10, fontWeight: FontWeight.bold)),
+                backgroundColor: const Color(0xFF0D0714),
               ),
             ),
           );
@@ -601,7 +614,7 @@ class _PainelProprietarioSuporteContinuidadeState
                         ],
                       ),
                       const SizedBox(height: 6),
-                      Text('Escopo: ${g['scope']}', style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 12, fontWeight: FontWeight.bold)),
+                      Text('Escopo: ${g['scope']}', style: const TextStyle(color: Color(0xFFD8B4FE), fontSize: 12, fontWeight: FontWeight.bold)),
                       Text('Motivo: ${g['reason']}', style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
                       Text('Expira em: ${g['expiresAt'] != null ? _dtFormat.format(DateTime.parse(g['expiresAt'])) : 'Aguardando aprovação'}', style: const TextStyle(color: Color(0xFF64748B), fontSize: 11)),
                       if (isActive) ...[
@@ -609,7 +622,7 @@ class _PainelProprietarioSuporteContinuidadeState
                         Align(
                           alignment: Alignment.centerRight,
                           child: ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF38BDF8), foregroundColor: const Color(0xFF0F172A)),
+                            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFA855F7), foregroundColor: Colors.white),
                             icon: const Icon(Icons.login_rounded, size: 16),
                             label: const Text('Reivindicar & Iniciar Sessão', style: TextStyle(fontWeight: FontWeight.bold)),
                             onPressed: () => _iniciarSessaoSuporte(
@@ -641,70 +654,75 @@ class _PainelProprietarioSuporteContinuidadeState
     final sync = m['sincronizacaoEErros'] ?? {};
     final telemetria = m['pendenciasOfflineAparelhos'] ?? {};
 
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        // Métricas de Vendas e Fichas
-        Row(
-          children: [
-            Expanded(
-              child: _buildMetricCard('Total Fichas', '${fichas['total'] ?? 0}', Icons.people_rounded, const Color(0xFF38BDF8)),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _buildMetricCard('Vendas', '${vendas['totalQuantidade'] ?? 0}', Icons.point_of_sale_rounded, Colors.green),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: _buildMetricCard('Falhas Asaas', '${sync['falhasIntegracaoAsaas'] ?? 0}', Icons.sync_problem_rounded, Colors.redAccent),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _buildMetricCard('Alertas Internos', '${sync['alertasOperacionaisNaoReconhecidos'] ?? 0}', Icons.warning_rounded, Colors.amberAccent),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-
-        // Telemetria de Aparelhos em Campo
-        const Text('Telemetria Operacional de Aparelhos:', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
-        const SizedBox(height: 8),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0xFF1E293B),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return RefreshIndicator(
+      color: const Color(0xFFA855F7),
+      onRefresh: _carregarDados,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          // Métricas de Vendas e Fichas
+          Row(
             children: [
-              Row(
-                children: [
-                  Icon(
-                    telemetria['status'] == 'TELEMETRIA_DISPONIVEL' ? Icons.sensors_rounded : Icons.sensors_off_rounded,
-                    color: telemetria['status'] == 'TELEMETRIA_DISPONIVEL' ? Colors.green : Colors.amberAccent,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    telemetria['status'] == 'TELEMETRIA_DISPONIVEL' ? 'Telemetria Ativa' : 'Sem telemetria do aparelho',
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                  ),
-                ],
+              Expanded(
+                child: _buildMetricCard('Total Fichas', '${fichas['total'] ?? 0}', Icons.people_rounded, const Color(0xFFA855F7)),
               ),
-              const SizedBox(height: 8),
-              Text(telemetria['aviso'] ?? '', style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
-              if (telemetria['dataUltimaInformacao'] != null) ...[
-                const SizedBox(height: 4),
-                Text('Última comunicação: ${_dtFormat.format(DateTime.parse(telemetria['dataUltimaInformacao']))}', style: const TextStyle(color: Color(0xFF64748B), fontSize: 11)),
-              ],
+              const SizedBox(width: 12),
+              Expanded(
+                child: _buildMetricCard('Vendas', '${vendas['totalQuantidade'] ?? 0}', Icons.point_of_sale_rounded, Colors.green),
+              ),
             ],
           ),
-        ),
-      ],
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _buildMetricCard('Falhas Asaas', '${sync['falhasIntegracaoAsaas'] ?? 0}', Icons.sync_problem_rounded, Colors.redAccent),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _buildMetricCard('Alertas Internos', '${sync['alertasOperacionaisNaoReconhecidos'] ?? 0}', Icons.warning_rounded, Colors.amberAccent),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+
+          // Telemetria de Aparelhos em Campo
+          const Text('Telemetria Operacional de Aparelhos:', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: const Color(0xFF160D24),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFF2D1B4E)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      telemetria['status'] == 'TELEMETRIA_DISPONIVEL' ? Icons.sensors_rounded : Icons.sensors_off_rounded,
+                      color: telemetria['status'] == 'TELEMETRIA_DISPONIVEL' ? Colors.green : Colors.amberAccent,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      telemetria['status'] == 'TELEMETRIA_DISPONIVEL' ? 'Telemetria Ativa' : 'Sem telemetria do aparelho',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(telemetria['aviso'] ?? '', style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
+                if (telemetria['dataUltimaInformacao'] != null) ...[
+                  const SizedBox(height: 4),
+                  Text('Última comunicação: ${_dtFormat.format(DateTime.parse(telemetria['dataUltimaInformacao']))}', style: const TextStyle(color: Color(0xFF64748B), fontSize: 11)),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -712,8 +730,9 @@ class _PainelProprietarioSuporteContinuidadeState
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
+        color: const Color(0xFF160D24),
         borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFF2D1B4E)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -727,81 +746,113 @@ class _PainelProprietarioSuporteContinuidadeState
     );
   }
 
+  String _safeContinuityEnvironment(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return 'N/A';
+    final s = raw.trim();
+    final lower = s.toLowerCase();
+    if (lower.contains('postgresql://') ||
+        lower.contains('postgres://') ||
+        lower.contains('dpg-') ||
+        lower.contains('render.com') ||
+        lower.contains('@') ||
+        lower.contains('banco_app')) {
+      return 'Banco Principal (Ambiente Protegido)';
+    }
+    return s;
+  }
+
   Widget _buildTabContinuidadeAlertas() {
     final dr = _continuidadeStatus;
+    final ambienteSeguro = _safeContinuityEnvironment(dr?['sanitizedSource']?.toString());
 
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        // Status de Continuidade / DR
-        const Text('Continuidade & Disaster Recovery (DR):', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
-        const SizedBox(height: 8),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(color: const Color(0xFF1E293B), borderRadius: BorderRadius.circular(12)),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.storage_rounded, color: Color(0xFF38BDF8)),
-                  const SizedBox(width: 8),
-                  Text('Status: ${dr?['verifiedRestoreStatus'] ?? 'Nenhum'}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+    return RefreshIndicator(
+      color: const Color(0xFFA855F7),
+      onRefresh: _carregarDados,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          // Status de Continuidade / DR
+          const Text('Continuidade & Disaster Recovery (DR):', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: const Color(0xFF160D24),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFF2D1B4E)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.storage_rounded, color: Color(0xFFA855F7)),
+                    const SizedBox(width: 8),
+                    Text('Status: ${dr?['verifiedRestoreStatus'] ?? 'Nenhum'}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text('Ambiente: $ambienteSeguro', style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
+                Text('Tabelas conferidas: ${dr?['totalTables'] ?? 0} | Linhas: ${dr?['totalRows'] ?? 0}', style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
+                if (dr?['verifiedRestoreNotes'] != null) ...[
+                  const SizedBox(height: 4),
+                  Text('Notas: ${dr?['verifiedRestoreNotes']}', style: const TextStyle(color: Color(0xFF64748B), fontSize: 11)),
                 ],
-              ),
-              const SizedBox(height: 8),
-              Text('Ambiente: ${dr?['sanitizedSource'] ?? 'N/A'}', style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
-              Text('Tabelas conferidas: ${dr?['totalTables'] ?? 0} | Linhas: ${dr?['totalRows'] ?? 0}', style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
-              if (dr?['verifiedRestoreNotes'] != null) ...[
-                const SizedBox(height: 4),
-                Text('Notas: ${dr?['verifiedRestoreNotes']}', style: const TextStyle(color: Color(0xFF64748B), fontSize: 11)),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0D0714),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFF2D1B4E)),
+                  ),
+                  child: const Text(
+                    'Segurança Operacional: Download global de dump e restauração web são bloqueados por política de segurança de dados.',
+                    style: TextStyle(color: Colors.amberAccent, fontSize: 11),
+                  ),
+                ),
               ],
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(color: const Color(0xFF0F172A), borderRadius: BorderRadius.circular(8)),
-                child: const Text(
-                  'Segurança Operacional: Download global de dump e restauração web são bloqueados por política de segurança de dados.',
-                  style: TextStyle(color: Colors.amberAccent, fontSize: 11),
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
-        const SizedBox(height: 20),
+          const SizedBox(height: 20),
 
-        // Alertas Internos Operacionais
-        const Text('Alertas Internos Pendentes de Reconhecimento:', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
-        const SizedBox(height: 8),
-        if (_alertasInternos.isEmpty)
-          const Padding(
-            padding: EdgeInsets.all(16),
-            child: Center(child: Text('Nenhum alerta interno pendente.', style: TextStyle(color: Color(0xFF94A3B8)))),
-          )
-        else
-          ..._alertasInternos.map((a) {
-            return Card(
-              color: const Color(0xFF1E293B),
-              margin: const EdgeInsets.only(bottom: 8),
-              child: ListTile(
-                leading: const Icon(Icons.warning_amber_rounded, color: Colors.amberAccent),
-                title: Text(a['title'] ?? '', style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
-                subtitle: Text('Categoria: ${a['category']} | Gravidade: ${a['severity']}', style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
-                trailing: TextButton(
-                  child: const Text('Reconhecer', style: TextStyle(color: Color(0xFF38BDF8))),
-                  onPressed: () async {
-                    try {
-                      await _api.acknowledgeOwnerInternalAlert(a['id']);
-                      _carregarDados();
-                    } catch (e) {
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro: $e')));
-                    }
-                  },
+          // Alertas Internos Operacionais
+          const Text('Alertas Internos Pendentes de Reconhecimento:', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+          const SizedBox(height: 8),
+          if (_alertasInternos.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Center(child: Text('Nenhum alerta interno pendente.', style: TextStyle(color: Color(0xFF94A3B8)))),
+            )
+          else
+            ..._alertasInternos.map((a) {
+              return Card(
+                color: const Color(0xFF160D24),
+                margin: const EdgeInsets.only(bottom: 8),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  side: const BorderSide(color: Color(0xFF2D1B4E)),
                 ),
-              ),
-            );
-          }),
-      ],
+                child: ListTile(
+                  leading: const Icon(Icons.warning_amber_rounded, color: Colors.amberAccent),
+                  title: Text(a['title'] ?? '', style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
+                  subtitle: Text('Categoria: ${a['category']} | Gravidade: ${a['severity']}', style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
+                  trailing: TextButton(
+                    child: const Text('Reconhecer', style: TextStyle(color: Color(0xFFD8B4FE))),
+                    onPressed: () async {
+                      try {
+                        await _api.acknowledgeOwnerInternalAlert(a['id']);
+                        _carregarDados();
+                      } catch (e) {
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro: $e')));
+                      }
+                    },
+                  ),
+                ),
+              );
+            }),
+        ],
+      ),
     );
   }
 }

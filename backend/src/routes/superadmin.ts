@@ -248,6 +248,7 @@ router.post('/companies', authenticateToken, requireSuperAdmin, async (req: Auth
       adminContactEmail,
       adminContactPhone,
       contractNotes,
+      classification,
       commercialStatus,
       commercialStatusReason,
       geminiApiKey,
@@ -264,6 +265,10 @@ router.post('/companies', authenticateToken, requireSuperAdmin, async (req: Auth
     const rawCommStatus = String(commercialStatus || 'ACTIVE').toUpperCase();
     const validCommStatus = ['ACTIVE', 'WARNING', 'SUSPENDED'].includes(rawCommStatus) ? rawCommStatus : 'ACTIVE';
     const isSusp = validCommStatus === 'SUSPENDED';
+    const normalizedClassification =
+      classification === 'TEST_DEMO' || classification === 'OPERATIONAL'
+        ? classification
+        : 'OPERATIONAL';
 
     const company = await prisma.company.create({
       data: {
@@ -277,6 +282,7 @@ router.post('/companies', authenticateToken, requireSuperAdmin, async (req: Auth
         contractNotes: typeof contractNotes === 'string' && contractNotes.trim() ? contractNotes.trim() : null,
         planLimit: planLimit || 500,
         platformFeeBps: feeBps,
+        classification: normalizedClassification,
         commercialStatus: validCommStatus,
         commercialStatusReason: typeof commercialStatusReason === 'string' && commercialStatusReason.trim() ? commercialStatusReason.trim() : null,
         status: isSusp ? 'SUSPENDED' : 'ACTIVE',

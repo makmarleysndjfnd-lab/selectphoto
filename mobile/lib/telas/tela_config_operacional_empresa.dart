@@ -556,10 +556,14 @@ class _TelaConfigOperacionalEmpresaState
       onChanged: onChanged,
       style: const TextStyle(color: Colors.white, fontSize: 13),
       decoration: InputDecoration(
-        labelText: label,
+        label: Text(
+          label,
+          maxLines: 2,
+          softWrap: true,
+          style: const TextStyle(color: Colors.white70, fontSize: 12),
+        ),
         hintText: hint,
         hintStyle: const TextStyle(color: Colors.white38, fontSize: 12),
-        labelStyle: const TextStyle(color: Colors.white70, fontSize: 12),
         suffixText: suffixText,
         suffixStyle: const TextStyle(color: _accentSoft),
         filled: true,
