@@ -5,7 +5,6 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
-import 'package:signature/signature.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:table_calendar/table_calendar.dart';
 import 'package:intl/intl.dart';
@@ -17,7 +16,7 @@ import '../servicos/servico_sincronizacao.dart';
 import '../servicos/servico_midia.dart';
 import 'tela_sincronizacao.dart' as tela_sincronizacao;
 import '../widgets/authenticated_image.dart';
-import '../widgets/fullscreen_signature_screen.dart';
+import '../widgets/signature_collector_field.dart';
 import '../widgets/led_button.dart';
 import '../widgets/admin_ficha_actions.dart';
 import '../widgets/admin_sale_adjustment_modal.dart';
@@ -998,7 +997,7 @@ class _SaleTabState extends State<_SaleTab> {
   late final TextEditingController _stateController;
   late final TextEditingController _complementController;
 
-  late final SignatureController _signatureController;
+  Uint8List? _collectedBuyerSignatureBytes;
 
   // Formas de pagamento divididas (Dinheiro, Pix, Cartão Crédito, Cartão Débito)
   final Map<String, bool> _selectedPaymentMethods = {
@@ -1040,12 +1039,6 @@ class _SaleTabState extends State<_SaleTab> {
     _stateController = TextEditingController(text: client['state']?.toString() ?? 'PR');
     _complementController =
         TextEditingController(text: client['complement']?.toString() ?? '');
-
-    _signatureController = SignatureController(
-      penStrokeWidth: 3,
-      penColor: Colors.black,
-      exportBackgroundColor: Colors.white,
-    );
   }
 
   @override
@@ -1061,7 +1054,6 @@ class _SaleTabState extends State<_SaleTab> {
     _cityController.dispose();
     _stateController.dispose();
     _complementController.dispose();
-    _signatureController.dispose();
     _desiredInstallmentAmountController.dispose();
     for (final ctrl in _paymentAmountControllers.values) {
       ctrl.dispose();
@@ -1276,15 +1268,16 @@ class _SaleTabState extends State<_SaleTab> {
             backgroundColor: Colors.red));
         return;
       }
-      if (_signatureController.isEmpty) {
+      if (_collectedBuyerSignatureBytes == null ||
+          _collectedBuyerSignatureBytes!.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('A assinatura digital do comprador no termo de parcelamento é obrigatória.'),
             backgroundColor: Colors.red));
         return;
       }
 
-      final sigBytes = await _signatureController.toPngBytes();
-      final sigBase64 = sigBytes != null ? 'data:image/png;base64,${base64Encode(sigBytes)}' : null;
+      final sigBase64 =
+          'data:image/png;base64,${base64Encode(_collectedBuyerSignatureBytes!)}';
 
       final financedCents = totalCents - sumCents;
       final desiredCents = _parseCents(_desiredInstallmentAmountController.text);
@@ -1411,6 +1404,7 @@ class _SaleTabState extends State<_SaleTab> {
             setState(() {
               _isLoading = false;
               _receiptPhoto = null;
+              _collectedBuyerSignatureBytes = null;
             });
             _valorVendaController.clear();
             _observacoesController.clear();
@@ -1441,6 +1435,7 @@ class _SaleTabState extends State<_SaleTab> {
       setState(() {
         _isLoading = false;
         _receiptPhoto = null;
+        _collectedBuyerSignatureBytes = null;
       });
       _valorVendaController.clear();
       _observacoesController.clear();
@@ -1491,6 +1486,7 @@ class _SaleTabState extends State<_SaleTab> {
       setState(() {
         _isLoading = false;
         _receiptPhoto = null;
+        _collectedBuyerSignatureBytes = null;
       });
       widget.onSuccess('Comprovante anexado com sucesso!');
       Navigator.of(context).pop({
@@ -2936,48 +2932,25 @@ class _SaleTabState extends State<_SaleTab> {
             const SizedBox(height: 20),
             _buildConfissaoDividaCard(totalCents, sumCents, financedCents, activeCount),
             const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'Assinatura Digital do Comprador *',
-                  style: TextStyle(
-                      color: Color(0xFF90CAF9),
-                      fontWeight: FontWeight.bold,
-                      fontSize: 12),
-                ),
-                TextButton.icon(
-                  icon: const Icon(Icons.clear_rounded,
-                      size: 14, color: Colors.orangeAccent),
-                  label: const Text('Limpar',
-                      style: TextStyle(
-                          color: Colors.orangeAccent, fontSize: 12)),
-                  onPressed: () => _signatureController.clear(),
-                ),
-              ],
+            const Text(
+              'Assinatura Digital do Comprador *',
+              style: TextStyle(
+                  color: Color(0xFF90CAF9),
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12),
             ),
-            const SizedBox(height: 6),
-            Container(
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFF38BDF8), width: 1.5),
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Signature(
-                  controller: _signatureController,
-                  height: 130,
-                  backgroundColor: Colors.white,
-                ),
-              ),
-            ),
-            const SizedBox(height: 6),
-            const Center(
-              child: Text(
-                'O titular deve assinar dentro do quadro branco acima para validação.',
-                style: TextStyle(color: Colors.white38, fontSize: 11),
-              ),
+            const SizedBox(height: 8),
+            SignatureCollectorField(
+              signatureBytes: _collectedBuyerSignatureBytes,
+              onChanged: (bytes) {
+                if (!mounted) return;
+                setState(() => _collectedBuyerSignatureBytes = bytes);
+              },
+              fullscreenTitle: 'Assinatura do Cliente',
+              fullscreenInstructions:
+                  'Peça ao titular comprador para assinar confirmando o termo de parcelamento.',
+              emptyHelperText:
+                  'O titular deve assinar em tela cheia para validação do termo.',
             ),
           ],
         ],
@@ -3749,24 +3722,6 @@ class _NonSaleTabState extends State<_NonSaleTab> {
   Uint8List? _collectedSignatureBytes;
   bool _isLoading = false;
 
-  Future<void> _openFullscreenSignature() async {
-    final result = await Navigator.of(context).push<Uint8List?>(
-      MaterialPageRoute(
-        fullscreenDialog: true,
-        builder: (_) => const FullscreenSignatureScreen(
-          title: 'Assinatura do Cliente',
-          instructions:
-              'Peça ao cliente para assinar livremente na área branca abaixo.',
-        ),
-      ),
-    );
-    if (result != null && result.isNotEmpty && mounted) {
-      setState(() {
-        _collectedSignatureBytes = result;
-      });
-    }
-  }
-
   void _submit() async {
     if (_selectedReason == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -3934,108 +3889,16 @@ class _NonSaleTabState extends State<_NonSaleTab> {
                   fontWeight: FontWeight.w600,
                   fontSize: 13)),
           const SizedBox(height: 8),
-          if (_collectedSignatureBytes != null &&
-              _collectedSignatureBytes!.isNotEmpty) ...[
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFF10B981), width: 2),
-              ),
-              child: Column(
-                children: [
-                  SizedBox(
-                    height: 110,
-                    width: double.infinity,
-                    child: Image.memory(
-                      _collectedSignatureBytes!,
-                      fit: BoxFit.contain,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: const [
-                      Icon(Icons.check_circle_rounded,
-                          color: Color(0xFF10B981), size: 15),
-                      SizedBox(width: 5),
-                      Text(
-                        'Assinatura coletada',
-                        style: TextStyle(
-                          color: Color(0xFF047857),
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _openFullscreenSignature,
-                    icon: const Icon(Icons.draw_rounded,
-                        color: Color(0xFF4FC3F7), size: 18),
-                    label: const Text(
-                      'Refazer Assinatura',
-                      style: TextStyle(
-                          color: Color(0xFF4FC3F7),
-                          fontWeight: FontWeight.bold),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      side: const BorderSide(
-                          color: Color(0xFF4FC3F7), width: 1.5),
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                IconButton(
-                  tooltip: 'Limpar Assinatura',
-                  onPressed: () {
-                    setState(() {
-                      _collectedSignatureBytes = null;
-                    });
-                  },
-                  icon: const Icon(Icons.delete_outline_rounded,
-                      color: Colors.white54),
-                ),
-              ],
-            ),
-          ] else ...[
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                onPressed: _openFullscreenSignature,
-                icon: const Icon(Icons.draw_rounded, size: 22),
-                label: const Text(
-                  'Coletar Assinatura do Cliente',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF1A2535),
-                  foregroundColor: const Color(0xFF4FC3F7),
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    side: BorderSide(
-                        color: const Color(0xFF4FC3F7).withOpacity(0.55)),
-                  ),
-                ),
-              ),
-            ),
-          ],
+          SignatureCollectorField(
+            signatureBytes: _collectedSignatureBytes,
+            onChanged: (bytes) {
+              if (!mounted) return;
+              setState(() => _collectedSignatureBytes = bytes);
+            },
+            fullscreenTitle: 'Assinatura do Cliente',
+            fullscreenInstructions:
+                'Peça ao cliente para assinar livremente na área branca abaixo.',
+          ),
           const SizedBox(height: 24),
           _confirmButton(
             isLoading: _isLoading,

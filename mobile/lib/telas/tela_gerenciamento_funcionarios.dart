@@ -3,12 +3,12 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:dio/dio.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:signature/signature.dart';
 import '../servicos/servico_api.dart';
 import '../servicos/servico_midia.dart';
 import '../widgets/authenticated_image.dart';
 import '../widgets/led_button.dart';
 import '../widgets/led_card.dart';
+import '../widgets/signature_collector_field.dart';
 
 
 
@@ -1121,11 +1121,7 @@ class _FleetChecklistTabState extends State<_FleetChecklistTab> {
     'trunkPhoto': null,
   };
 
-  final SignatureController _signatureController = SignatureController(
-    penStrokeWidth: 3,
-    penColor: Colors.black,
-    exportBackgroundColor: Colors.white,
-  );
+  Uint8List? _collectedSignatureBytes;
 
   bool _isSaving = false;
 
@@ -1140,7 +1136,7 @@ class _FleetChecklistTabState extends State<_FleetChecklistTab> {
     if (!_formKey.currentState!.validate()) return;
     
     // Check if signature is empty
-    if (_signatureController.isEmpty) {
+    if (_collectedSignatureBytes == null || _collectedSignatureBytes!.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('A assinatura é obrigatória!'), backgroundColor: Colors.red));
       return;
     }
@@ -1148,8 +1144,7 @@ class _FleetChecklistTabState extends State<_FleetChecklistTab> {
     setState(() => _isSaving = true);
     
     try {
-      final Uint8List? signatureData = await _signatureController.toPngBytes();
-      if (signatureData == null) throw Exception("Falha ao gerar imagem da assinatura.");
+      final Uint8List signatureData = _collectedSignatureBytes!;
       
       // Save signature to temporary file
       final tempDir = await getTemporaryDirectory();
@@ -1186,7 +1181,7 @@ class _FleetChecklistTabState extends State<_FleetChecklistTab> {
         _photos.updateAll((key, value) => null);
         _mileageCtrl.clear();
         _damageCtrl.clear();
-        _signatureController.clear();
+        _collectedSignatureBytes = null;
       });
       widget.onSaved();
 
@@ -1372,28 +1367,21 @@ class _FleetChecklistTabState extends State<_FleetChecklistTab> {
             const Text('Assinatura do Funcionário', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             
-            Container(
-              decoration: BoxDecoration(
-                border: Border.all(color: Colors.white24),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Signature(
-                  controller: _signatureController,
-                  height: 150,
-                  backgroundColor: Colors.white,
-                ),
-              ),
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(
-                  onPressed: () => _signatureController.clear(),
-                  child: const Text('Limpar Assinatura', style: TextStyle(color: Colors.redAccent)),
-                ),
-              ],
+            SignatureCollectorField(
+              signatureBytes: _collectedSignatureBytes,
+              onChanged: (bytes) {
+                if (!mounted) return;
+                setState(() => _collectedSignatureBytes = bytes);
+              },
+              collectLabel: 'Coletar Assinatura do Funcionário',
+              retakeLabel: 'Refazer Assinatura',
+              fullscreenTitle: 'Assinatura do Funcionário',
+              fullscreenInstructions:
+                  'Peça ao funcionário para assinar livremente na área branca abaixo.',
+              accentColor: const Color(0xFFCE93D8),
+              buttonBackgroundColor: const Color(0xFF1A1A2E),
+              emptyHelperText:
+                  'O funcionário deve assinar em tela cheia para salvar o checklist.',
             ),
             
             const SizedBox(height: 32),
