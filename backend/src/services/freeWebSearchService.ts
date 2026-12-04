@@ -2,17 +2,121 @@ import { validateExternalUrl } from './vaultService';
 import { isExternalServicesDisabled } from '../utils/externalServices';
 import {
   EventSearchConfigValues,
+  addDaysToDateIso,
   formatDateBrt,
 } from './eventSearchConfigService';
 
-export const ALLOWED_FREE_RSS_DOMAINS = [
-  'news.google.com',
-  'www.bing.com',
+export const REGIONAL_INSTITUTIONAL_DOMAINS = {
+  municipalPortals: [
+    'www.goiania.go.gov.br',
+    'www.anapolis.go.gov.br',
+    'www.rioverde.go.gov.br',
+    'www.cuiaba.mt.gov.br',
+    'www.rondonopolis.mt.gov.br',
+    'www.sinop.mt.gov.br',
+    'www.campogrande.ms.gov.br',
+    'www.dourados.ms.gov.br',
+    'www.prefeitura.sp.gov.br',
+    'prefeitura.pbh.gov.br',
+    'www.curitiba.pr.gov.br',
+    'www.uberlandia.mg.gov.br',
+    'www.palmas.to.gov.br',
+    'www.portoalegre.rs.gov.br',
+    'www.florianopolis.sc.gov.br',
+    'www.salvador.ba.gov.br',
+    'www.fortaleza.ce.gov.br',
+    'www.recife.pe.gov.br',
+  ],
+  officialGazettes: [
+    'www.in.gov.br',
+    'in.gov.br',
+    'www.diariomunicipal.com.br',
+    'diariomunicipal.com.br',
+    'diariomunicipal.org',
+    'diariooficial.go.gov.br',
+    'agenciagoias.go.gov.br',
+    'www.agm.go.gov.br',
+    'www.iomat.mt.gov.br',
+    'diariooficial.ms.gov.br',
+    'www.spdo.ms.gov.br',
+    'www.imprensaoficial.sp.gov.br',
+    'www.doe.sp.gov.br',
+    'www.iof.mg.gov.br',
+    'www.aen.pr.gov.br',
+    'www.diariooficial.ba.gov.br',
+    'amm.org.br',
+  ],
+  ruralSyndicates: [
+    'cnabrasil.org.br',
+    'www.cnabrasil.org.br',
+    'senar.org.br',
+    'www.senar.org.br',
+    'sistemafaeg.org.br',
+    'faeg.org.br',
+    'sistemafaeg.com.br',
+    'sistemafamato.org.br',
+    'famato.org.br',
+    'portal.sistemafamasul.com.br',
+    'sistemafamasul.com.br',
+    'sistemafaep.org.br',
+    'faemg.org.br',
+    'sistemafaemg.org.br',
+    'farsul.org.br',
+    'faesp.org.br',
+    'faesc.com.br',
+    'faet.org.br',
+    'sindicatorural.com.br',
+  ],
+} as const;
+
+export const ALLOWED_INSTITUTIONAL_SUFFIXES = [
+  'gov.br',
+  'leg.br',
+  'diariomunicipal.com.br',
+  'diariomunicipal.org',
+  'cnabrasil.org.br',
+  'senar.org.br',
+  'sistemafaeg.org.br',
+  'sistemafaeg.com.br',
+  'faeg.org.br',
+  'sistemafamato.org.br',
+  'famato.org.br',
+  'sistemafamasul.com.br',
+  'sistemafaep.org.br',
+  'sistemafaemg.org.br',
+  'faemg.org.br',
+  'farsul.org.br',
+  'faesp.org.br',
+  'faesc.com.br',
+  'faet.org.br',
+  'sindicatorural.com.br',
+  'amm.org.br',
 ] as const;
 
-export const DEFAULT_RSS_TIMEOUT_MS = 8000;
+export const ALLOWED_FREE_RSS_DOMAINS: readonly string[] = Array.from(
+  new Set([
+    'news.google.com',
+    'www.bing.com',
+    ...REGIONAL_INSTITUTIONAL_DOMAINS.municipalPortals,
+    ...REGIONAL_INSTITUTIONAL_DOMAINS.officialGazettes,
+    ...REGIONAL_INSTITUTIONAL_DOMAINS.ruralSyndicates,
+  ])
+);
 
-export type FreeRssProviderName = 'GOOGLE_NEWS_RSS' | 'BING_NEWS_RSS';
+export const DEFAULT_RSS_TIMEOUT_MS = 8000;
+export const DEFAULT_MAX_RSS_PAST_DAYS = 365;
+export const DEFAULT_MAX_RSS_FUTURE_DAYS = 7;
+
+export type FreeRssProviderName =
+  | 'GOOGLE_NEWS_RSS'
+  | 'BING_NEWS_RSS'
+  | 'REGIONAL_INSTITUTIONAL_RSS';
+
+export type InstitutionalSourceCategory =
+  | 'MUNICIPAL_PORTAL'
+  | 'OFFICIAL_GAZETTE'
+  | 'RURAL_SYNDICATE'
+  | 'NEWS_AGGREGATOR';
 
 export interface FreeWebNewsItem {
   title: string;
@@ -20,6 +124,8 @@ export interface FreeWebNewsItem {
   snippet: string;
   source: string;
   publishedAt: string | null;
+  publishedDateBrt?: string | null;
+  sourceCategory?: InstitutionalSourceCategory;
   feedProvider: FreeRssProviderName;
 }
 
@@ -30,6 +136,13 @@ export interface FreeWebSearchOutput {
   feedsFailed: number;
   feedErrors: string[];
   usedMockFixture: boolean;
+}
+
+export interface ParseRssOptions {
+  referenceDate?: Date;
+  maxPastDays?: number | null;
+  maxFutureDays?: number | null;
+  rejectInvalidDates?: boolean;
 }
 
 export type FreeWebFeedFetcher = (params: {
@@ -47,6 +160,14 @@ export function setFreeWebSearchFetcherForTests(fetcher: FreeWebFeedFetcher | nu
 
 export function hasFreeWebSearchOverrideForTests(): boolean {
   return Boolean(freeWebFetcherOverride);
+}
+
+export async function validateRegionalRssUrl(
+  rawUrl: string
+): Promise<{ valid: boolean; error?: string; url?: URL }> {
+  return validateExternalUrl(rawUrl, ALLOWED_FREE_RSS_DOMAINS, {
+    allowedSuffixes: ALLOWED_INSTITUTIONAL_SUFFIXES,
+  });
 }
 
 function decodeXmlEntities(raw: string): string {
@@ -72,9 +193,17 @@ function stripHtmlTags(raw: string): string {
 }
 
 function extractXmlTag(block: string, tagName: string): string {
-  const re = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tagName}>`, 'i');
+  const escaped = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`<${escaped}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escaped}>`, 'i');
   const m = re.exec(block);
   return m ? m[1].trim() : '';
+}
+
+function extractAtomOrRssLink(block: string): string {
+  const direct = extractXmlTag(block, 'link');
+  if (direct) return direct;
+  const hrefMatch = /<link\b[^>]*\bhref=["']([^"']+)["'][^>]*\/?>/i.exec(block);
+  return hrefMatch ? hrefMatch[1].trim() : '';
 }
 
 function sanitizeRssLink(rawLink: string): string {
@@ -84,19 +213,62 @@ function sanitizeRssLink(rawLink: string): string {
   return cleaned;
 }
 
-function normalizeUrlDedupeKey(rawUrl: string): string {
+const TRACKING_QUERY_PARAMS = new Set([
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_term',
+  'utm_content',
+  'utm_id',
+  'fbclid',
+  'gclid',
+  'yclid',
+  'mc_cid',
+  'mc_eid',
+  'ocid',
+  'cmpid',
+  'ref',
+  'ref_src',
+]);
+
+export function normalizeUrlDedupeKey(rawUrl: string): string {
   try {
-    const u = new URL(rawUrl);
+    let u = new URL(rawUrl.trim());
+    const wrappedTarget =
+      u.searchParams.get('url') || u.searchParams.get('u') || u.searchParams.get('q');
+    if (
+      wrappedTarget &&
+      /^https?:\/\//i.test(wrappedTarget) &&
+      (u.hostname.includes('bing.com') || u.hostname.includes('google.'))
+    ) {
+      u = new URL(wrappedTarget);
+    }
+
     const host = u.hostname.toLowerCase().replace(/^www\./, '');
     const pathClean = u.pathname.replace(/\/+$/, '');
-    return `${host}${pathClean}${u.search}`;
+    const cleanParams = new URLSearchParams();
+    const keys = Array.from(u.searchParams.keys()).sort();
+    for (const k of keys) {
+      if (TRACKING_QUERY_PARAMS.has(k.toLowerCase())) continue;
+      for (const v of u.searchParams.getAll(k)) {
+        cleanParams.append(k, v);
+      }
+    }
+    const qs = cleanParams.toString();
+    return `${host}${pathClean}${qs ? `?${qs}` : ''}`;
   } catch {
     return rawUrl.toLowerCase().trim();
   }
 }
 
-function normalizeTitleSlug(rawTitle: string): string {
-  return String(rawTitle || '')
+export function normalizeTitleSlug(rawTitle: string): string {
+  let base = String(rawTitle || '').trim();
+  // Remove sufixo de veículo jornalístico no final ("Título do Evento - Portal X" ou "| Jornal Y")
+  const outletSep = /^(.{15,}?)\s+(?:-|\||—|–)\s+[^-|—–]{2,50}$/.exec(base);
+  if (outletSep) {
+    base = outletSep[1];
+  }
+  return base
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
@@ -104,44 +276,331 @@ function normalizeTitleSlug(rawTitle: string): string {
     .trim();
 }
 
+export function classifyInstitutionalSource(
+  rawUrl: string,
+  sourceName?: string
+): InstitutionalSourceCategory {
+  let host = '';
+  try {
+    host = new URL(rawUrl).hostname.toLowerCase();
+  } catch {
+    host = '';
+  }
+  const srcLower = String(sourceName || '').toLowerCase();
+
+  if (
+    REGIONAL_INSTITUTIONAL_DOMAINS.ruralSyndicates.some(
+      (d) => host === d || host.endsWith(`.${d}`)
+    ) ||
+    /sindicato\s+rural|faeg|famato|famasul|faemg|faep|faesp|faesc|farsul|senar|cnabrasil/i.test(
+      `${host} ${srcLower}`
+    )
+  ) {
+    return 'RURAL_SYNDICATE';
+  }
+
+  if (
+    REGIONAL_INSTITUTIONAL_DOMAINS.officialGazettes.some(
+      (d) => host === d || host.endsWith(`.${d}`)
+    ) ||
+    /di[aá]rio\s*oficial|imprensa\s*oficial|diariomunicipal|iomat|iof\.mg|in\.gov\.br/i.test(
+      `${host} ${srcLower}`
+    )
+  ) {
+    return 'OFFICIAL_GAZETTE';
+  }
+
+  if (
+    REGIONAL_INSTITUTIONAL_DOMAINS.municipalPortals.some(
+      (d) => host === d || host.endsWith(`.${d}`)
+    ) ||
+    host.endsWith('.gov.br') ||
+    host.endsWith('.leg.br') ||
+    /prefeitura|c[aâ]mara\s+municipal|portal\s+da\s+prefeitura/i.test(`${host} ${srcLower}`)
+  ) {
+    return 'MUNICIPAL_PORTAL';
+  }
+
+  return 'NEWS_AGGREGATOR';
+}
+
+function isValidCalendarYmd(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
+    return false;
+  }
+  if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const probe = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+  return (
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() + 1 === month &&
+    probe.getUTCDate() === day
+  );
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+export function formatTimestampBrtIso(date: Date): {
+  isoBrt: string;
+  dateBrt: string;
+} {
+  const shifted = new Date(date.getTime() - 3 * 3600 * 1000);
+  const y = shifted.getUTCFullYear();
+  const m = pad2(shifted.getUTCMonth() + 1);
+  const d = pad2(shifted.getUTCDate());
+  const hh = pad2(shifted.getUTCHours());
+  const mm = pad2(shifted.getUTCMinutes());
+  const ss = pad2(shifted.getUTCSeconds());
+  return {
+    dateBrt: `${y}-${m}-${d}`,
+    isoBrt: `${y}-${m}-${d}T${hh}:${mm}:${ss}-03:00`,
+  };
+}
+
+const RFC_MONTHS: Record<string, number> = {
+  jan: 1,
+  feb: 2,
+  mar: 3,
+  apr: 4,
+  may: 5,
+  jun: 6,
+  jul: 7,
+  aug: 8,
+  sep: 9,
+  oct: 10,
+  nov: 11,
+  dec: 12,
+};
+
+export function validateAndNormalizeRssDateBrt(
+  rawDate: string,
+  options?: {
+    referenceDate?: Date;
+    maxPastDays?: number | null;
+    maxFutureDays?: number | null;
+  }
+): {
+  valid: boolean;
+  isoBrt: string | null;
+  dateBrt: string | null;
+  reason?: string;
+} {
+  const cleaned = String(rawDate || '').trim();
+  if (!cleaned) {
+    return { valid: true, isoBrt: null, dateBrt: null };
+  }
+
+  let parsedDate: Date | null = null;
+
+  // 1. Formato brasileiro DD/MM/YYYY [HH:mm[:ss]] -> assumido no fuso -03:00
+  const brMatch =
+    /^(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(cleaned);
+  if (brMatch) {
+    const day = Number(brMatch[1]);
+    const month = Number(brMatch[2]);
+    const year = Number(brMatch[3]);
+    const hh = Number(brMatch[4] ?? 12);
+    const mm = Number(brMatch[5] ?? 0);
+    const ss = Number(brMatch[6] ?? 0);
+    if (
+      !isValidCalendarYmd(year, month, day) ||
+      hh > 23 ||
+      mm > 59 ||
+      ss > 59
+    ) {
+      return { valid: false, isoBrt: null, dateBrt: null, reason: 'INVALID_BR_CALENDAR_DATE' };
+    }
+    parsedDate = new Date(Date.UTC(year, month - 1, day, hh + 3, mm, ss));
+  }
+
+  // 2. Formato ISO YYYY-MM-DD[T| HH:mm[:ss][.sss][Z|±HH:MM]]
+  if (!parsedDate) {
+    const isoMatch =
+      /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/i.exec(
+        cleaned
+      );
+    if (isoMatch) {
+      const year = Number(isoMatch[1]);
+      const month = Number(isoMatch[2]);
+      const day = Number(isoMatch[3]);
+      const hh = Number(isoMatch[4] ?? 12);
+      const mm = Number(isoMatch[5] ?? 0);
+      const ss = Number(isoMatch[6] ?? 0);
+      const tz = isoMatch[7];
+
+      if (
+        !isValidCalendarYmd(year, month, day) ||
+        hh > 23 ||
+        mm > 59 ||
+        ss > 59
+      ) {
+        return { valid: false, isoBrt: null, dateBrt: null, reason: 'INVALID_ISO_CALENDAR_DATE' };
+      }
+
+      if (tz) {
+        const normalizedTz = /^[+-]\d{4}$/.test(tz)
+          ? `${tz.slice(0, 3)}:${tz.slice(3)}`
+          : tz;
+        const candidate = new Date(
+          `${year}-${pad2(month)}-${pad2(day)}T${pad2(hh)}:${pad2(mm)}:${pad2(ss)}${normalizedTz}`
+        );
+        if (Number.isNaN(candidate.getTime())) {
+          return { valid: false, isoBrt: null, dateBrt: null, reason: 'INVALID_ISO_TIMEZONE' };
+        }
+        parsedDate = candidate;
+      } else {
+        // Sem timezone explícito -> interpreta diretamente em Brasília (-03:00)
+        parsedDate = new Date(Date.UTC(year, month - 1, day, hh + 3, mm, ss));
+      }
+    }
+  }
+
+  // 3. RFC-2822 RSS padrão (ex: "Tue, 10 Nov 2026 12:00:00 GMT" ou "-0300")
+  if (!parsedDate) {
+    const rfcMatch =
+      /^(?:[A-Za-z]{3},\s*)?(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?(?:\s+([A-Za-z]{1,5}|[+-]\d{4}))?$/i.exec(
+        cleaned
+      );
+    if (rfcMatch) {
+      const day = Number(rfcMatch[1]);
+      const month = RFC_MONTHS[rfcMatch[2].toLowerCase()];
+      const year = Number(rfcMatch[3]);
+      const hh = Number(rfcMatch[4] ?? 12);
+      const mm = Number(rfcMatch[5] ?? 0);
+      const ss = Number(rfcMatch[6] ?? 0);
+      const tzToken = rfcMatch[7];
+      if (
+        !month ||
+        !isValidCalendarYmd(year, month, day) ||
+        hh > 23 ||
+        mm > 59 ||
+        ss > 59
+      ) {
+        return { valid: false, isoBrt: null, dateBrt: null, reason: 'INVALID_RFC_CALENDAR_DATE' };
+      }
+      if (!tzToken) {
+        parsedDate = new Date(Date.UTC(year, month - 1, day, hh + 3, mm, ss));
+      } else {
+        const probe = new Date(cleaned);
+        if (Number.isNaN(probe.getTime())) {
+          return { valid: false, isoBrt: null, dateBrt: null, reason: 'UNPARSEABLE_RFC_DATE' };
+        }
+        parsedDate = probe;
+      }
+    }
+  }
+
+  if (!parsedDate || Number.isNaN(parsedDate.getTime())) {
+    return { valid: false, isoBrt: null, dateBrt: null, reason: 'UNRECOGNIZED_DATE_FORMAT' };
+  }
+
+  const formatted = formatTimestampBrtIso(parsedDate);
+  const refDate = options?.referenceDate || new Date();
+  const todayBrt = formatDateBrt(refDate);
+
+  if (options?.maxPastDays !== null && options?.maxPastDays !== undefined) {
+    const minDateBrt = addDaysToDateIso(todayBrt, -Math.max(1, options.maxPastDays));
+    if (formatted.dateBrt < minDateBrt) {
+      return { valid: false, isoBrt: null, dateBrt: null, reason: 'EXPIRED_BEFORE_BRT_WINDOW' };
+    }
+  }
+
+  if (options?.maxFutureDays !== null && options?.maxFutureDays !== undefined) {
+    const maxDateBrt = addDaysToDateIso(todayBrt, Math.max(0, options.maxFutureDays));
+    if (formatted.dateBrt > maxDateBrt) {
+      return { valid: false, isoBrt: null, dateBrt: null, reason: 'FUTURE_BEYOND_BRT_WINDOW' };
+    }
+  }
+
+  return {
+    valid: true,
+    isoBrt: formatted.isoBrt,
+    dateBrt: formatted.dateBrt,
+  };
+}
+
 export function parseRssXmlItems(
   xmlText: string,
-  feedProvider: FreeRssProviderName
+  feedProvider: FreeRssProviderName,
+  options?: ParseRssOptions
 ): FreeWebNewsItem[] {
   const rawXml = String(xmlText || '');
-  if (!rawXml || !/<item[\s>]/i.test(rawXml)) return [];
+  if (!rawXml || (!/<item[\s>]/i.test(rawXml) && !/<entry[\s>]/i.test(rawXml))) {
+    return [];
+  }
+
+  const maxPastDays =
+    options?.maxPastDays === undefined ? DEFAULT_MAX_RSS_PAST_DAYS : options.maxPastDays;
+  const maxFutureDays =
+    options?.maxFutureDays === undefined ? DEFAULT_MAX_RSS_FUTURE_DAYS : options.maxFutureDays;
+  const rejectInvalidDates = options?.rejectInvalidDates !== false;
+  const referenceDate = options?.referenceDate || new Date();
 
   const items: FreeWebNewsItem[] = [];
-  const itemRegex = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
+  const seenUrls = new Set<string>();
+  const seenTitles = new Set<string>();
+
+  const itemRegex = /<(?:item|entry)\b[^>]*>([\s\S]*?)<\/(?:item|entry)>/gi;
   let match: RegExpExecArray | null;
 
   while ((match = itemRegex.exec(rawXml)) !== null) {
     const block = match[1];
     const title = stripHtmlTags(extractXmlTag(block, 'title')).slice(0, 220);
-    const linkRaw = extractXmlTag(block, 'link');
+    const linkRaw = extractAtomOrRssLink(block);
     const link = sanitizeRssLink(linkRaw);
     if (!title || !link) continue;
 
-    const descriptionRaw = extractXmlTag(block, 'description');
-    const snippet = stripHtmlTags(descriptionRaw).slice(0, 360);
-    const sourceTag = stripHtmlTags(extractXmlTag(block, 'source')).slice(0, 100);
-    const pubDateRaw = stripHtmlTags(extractXmlTag(block, 'pubDate'));
+    // Deduplicação rigorosa já no parser XML (URL canônica + título normalizado sem veículo)
+    const urlKey = normalizeUrlDedupeKey(link);
+    const titleKey = normalizeTitleSlug(title);
+    if (!urlKey || !titleKey) continue;
+    if (seenUrls.has(urlKey) || seenTitles.has(titleKey)) continue;
 
-    let publishedAt: string | null = null;
-    if (pubDateRaw) {
-      const parsedDate = new Date(pubDateRaw);
-      if (!Number.isNaN(parsedDate.getTime())) {
-        publishedAt = parsedDate.toISOString();
-      }
+    const pubDateRaw = stripHtmlTags(
+      extractXmlTag(block, 'pubDate') ||
+        extractXmlTag(block, 'dc:date') ||
+        extractXmlTag(block, 'published') ||
+        extractXmlTag(block, 'updated')
+    );
+
+    const dateCheck = validateAndNormalizeRssDateBrt(pubDateRaw, {
+      referenceDate,
+      maxPastDays,
+      maxFutureDays,
+    });
+    if (!dateCheck.valid && rejectInvalidDates) {
+      continue;
     }
 
-    const fallbackSource = feedProvider === 'GOOGLE_NEWS_RSS' ? 'Google News' : 'Bing News';
+    const descriptionRaw =
+      extractXmlTag(block, 'description') ||
+      extractXmlTag(block, 'summary') ||
+      extractXmlTag(block, 'content');
+    const snippet = stripHtmlTags(descriptionRaw).slice(0, 360);
+    const sourceTag = stripHtmlTags(extractXmlTag(block, 'source')).slice(0, 100);
+    const sourceCategory = classifyInstitutionalSource(link, sourceTag);
+
+    const fallbackSource =
+      feedProvider === 'GOOGLE_NEWS_RSS'
+        ? 'Google News'
+        : feedProvider === 'BING_NEWS_RSS'
+          ? 'Bing News'
+          : 'Portal Institucional Regional';
+
+    seenUrls.add(urlKey);
+    seenTitles.add(titleKey);
+
     items.push({
       title,
       link,
       snippet: snippet || title,
       source: sourceTag || fallbackSource,
-      publishedAt,
+      publishedAt: dateCheck.isoBrt,
+      publishedDateBrt: dateCheck.dateBrt,
+      sourceCategory,
       feedProvider,
     });
   }
@@ -179,6 +638,35 @@ const STATE_NAMES_PT: Record<string, string> = {
   TO: 'Tocantins',
 };
 
+const REGIONAL_SOURCE_HINTS_BY_UF: Record<
+  string,
+  { govSuffix: string; ruralDomain: string }
+> = {
+  GO: { govSuffix: 'go.gov.br', ruralDomain: 'sistemafaeg.org.br' },
+  MT: { govSuffix: 'mt.gov.br', ruralDomain: 'sistemafamato.org.br' },
+  MS: { govSuffix: 'ms.gov.br', ruralDomain: 'sistemafamasul.com.br' },
+  MG: { govSuffix: 'mg.gov.br', ruralDomain: 'faemg.org.br' },
+  SP: { govSuffix: 'sp.gov.br', ruralDomain: 'faesp.org.br' },
+  PR: { govSuffix: 'pr.gov.br', ruralDomain: 'sistemafaep.org.br' },
+  SC: { govSuffix: 'sc.gov.br', ruralDomain: 'faesc.com.br' },
+  RS: { govSuffix: 'rs.gov.br', ruralDomain: 'farsul.org.br' },
+  BA: { govSuffix: 'ba.gov.br', ruralDomain: 'cnabrasil.org.br' },
+  TO: { govSuffix: 'to.gov.br', ruralDomain: 'faet.org.br' },
+};
+
+function inferStateUf(city?: string, stateUF?: string): string {
+  const explicit = String(stateUF || '').trim().toUpperCase();
+  if (/^[A-Z]{2}$/.test(explicit) && STATE_NAMES_PT[explicit]) {
+    return explicit;
+  }
+  const cityRaw = String(city || '').trim();
+  const ufMatch = /(?:^|[-/,\s])([A-Z]{2})$/.exec(cityRaw.toUpperCase());
+  if (ufMatch && STATE_NAMES_PT[ufMatch[1]]) {
+    return ufMatch[1];
+  }
+  return '';
+}
+
 export function buildFreeWebSearchQueries(params: {
   mode: 'CITY' | 'STATE_RADAR';
   city?: string;
@@ -193,29 +681,85 @@ export function buildFreeWebSearchQueries(params: {
   const yearClause =
     currentMonth >= 9 ? `${currentYear} OR ${currentYear + 1}` : `${currentYear}`;
 
+  const cleanCity = String(city || '').replace(/"/g, '').trim();
+  const resolvedUf = inferStateUf(cleanCity, stateUF);
+
   const targetTerm =
     mode === 'CITY'
-      ? `"${String(city || '').replace(/"/g, '').trim()}"`
-      : `"${STATE_NAMES_PT[String(stateUF || '').toUpperCase()] || String(stateUF || '').toUpperCase()}"`;
+      ? `"${cleanCity}"`
+      : `"${STATE_NAMES_PT[resolvedUf] || resolvedUf}"`;
 
   const enabledTypes = Array.isArray(config.eventTypes)
-    ? config.eventTypes.filter((t) => t.enabled !== false).map((t) => t.name.toLowerCase())
+    ? config.eventTypes.filter((t) => t.enabled !== false).map((t) => t.name.trim())
     : [];
 
   const q1 = `${targetTerm} (rodeio OR "exposição agropecuária" OR cavalgada OR expoagro) (${yearClause})`;
   const q2 = `${targetTerm} (feira OR "festa municipal" OR "aniversário da cidade" OR festival OR show) (${yearClause})`;
 
   const extraTerms: string[] = ['circo', 'parque de diversões'];
-  for (const tName of enabledTypes) {
-    if (tName.includes('circo') || tName.includes('parque') || tName.includes('show')) continue;
-    const clean = tName.replace(/[^a-z0-9çãéíóúâêôà\s]/gi, '').trim();
+  for (const tRaw of enabledTypes) {
+    const tLower = tRaw.toLowerCase();
+    if (tLower.includes('circo') || tLower.includes('parque') || tLower.includes('show')) continue;
+    const clean = tLower.replace(/[^a-z0-9çãéíóúâêôà\s]/gi, '').trim();
     if (clean && !extraTerms.includes(clean) && extraTerms.length < 4) {
       extraTerms.push(`"${clean}"`);
     }
   }
   const q3 = `${targetTerm} (${extraTerms.join(' OR ')}) (${yearClause})`;
 
-  return [q1, q2, q3];
+  // Modalidades prioritárias para combinar região + fontes institucionais oficiais
+  const modalityTerms = Array.from(
+    new Set([
+      '"festa municipal"',
+      '"aniversário da cidade"',
+      '"exposição agropecuária"',
+      'rodeio',
+      'feira',
+      'festival',
+      ...enabledTypes
+        .slice(0, 3)
+        .map((t) => `"${t.toLowerCase().replace(/"/g, '').trim()}"`),
+    ])
+  ).slice(0, 7);
+
+  const regionalHint = resolvedUf ? REGIONAL_SOURCE_HINTS_BY_UF[resolvedUf] : undefined;
+
+  // q4: Fontes institucionais oficiais — Portais de Prefeituras e Diários Oficiais combinados com região + modalidades
+  const govSites = [
+    'site:gov.br',
+    'site:diariomunicipal.com.br',
+    ...(regionalHint ? [`site:${regionalHint.govSuffix}`] : []),
+    'prefeitura',
+    '"diário oficial"',
+  ];
+  const q4 = `${targetTerm} (${govSites.join(' OR ')}) (${modalityTerms.join(' OR ')}) (${yearClause})`;
+
+  // q5: Sindicatos Rurais, Federações Agropecuárias e Parques de Exposição combinados com região + modalidades rurais
+  const ruralSites = [
+    '"sindicato rural"',
+    '"sindicato dos produtores"',
+    '"parque de exposições"',
+    'site:cnabrasil.org.br',
+    ...(regionalHint && regionalHint.ruralDomain !== 'cnabrasil.org.br'
+      ? [`site:${regionalHint.ruralDomain}`]
+      : []),
+  ];
+  const ruralModalities = Array.from(
+    new Set([
+      'expoagro',
+      '"exposição agropecuária"',
+      'rodeio',
+      'cavalgada',
+      'feira',
+      ...enabledTypes
+        .filter((t) => /agro|exposi|rodeio|feira|show/i.test(t))
+        .slice(0, 2)
+        .map((t) => `"${t.toLowerCase().replace(/"/g, '').trim()}"`),
+    ])
+  );
+  const q5 = `${targetTerm} (${ruralSites.join(' OR ')}) (${ruralModalities.join(' OR ')}) (${yearClause})`;
+
+  return [q1, q2, q3, q4, q5];
 }
 
 async function fetchRssXmlWithSsrfGuard(params: {
@@ -228,7 +772,7 @@ async function fetchRssXmlWithSsrfGuard(params: {
     return await freeWebFetcherOverride(params);
   }
 
-  const check = await validateExternalUrl(params.url, ALLOWED_FREE_RSS_DOMAINS);
+  const check = await validateRegionalRssUrl(params.url);
   if (!check.valid) {
     throw new Error(check.error || `Domínio RSS não autorizado: ${params.url}`);
   }
@@ -266,7 +810,7 @@ export async function searchEventsWebFree(params: {
     config,
     referenceDate = new Date(),
     timeoutMs = DEFAULT_RSS_TIMEOUT_MS,
-    maxItems = 35,
+    maxItems = 40,
   } = params;
 
   const queries = buildFreeWebSearchQueries({
@@ -290,7 +834,9 @@ export async function searchEventsWebFree(params: {
           link: `https://news.google.com/rss/articles/fixture-${mode.toLowerCase()}-1`,
           snippet: `Programação oficial confirmada em ${label} com rodeio, praça de alimentação e shows para famílias.`,
           source: 'Portal Regional BR',
-          publishedAt: `${todayIso}T12:00:00.000Z`,
+          publishedAt: `${todayIso}T12:00:00-03:00`,
+          publishedDateBrt: todayIso,
+          sourceCategory: 'NEWS_AGGREGATOR',
           feedProvider: 'GOOGLE_NEWS_RSS',
         },
         {
@@ -298,7 +844,9 @@ export async function searchEventsWebFree(params: {
           link: `https://www.bing.com/news/search?q=fixture-${mode.toLowerCase()}-2`,
           snippet: `Tradicional festa do município confirma 5 dias de evento aberto ao público em ${label}.`,
           source: 'Diário Municipal',
-          publishedAt: `${todayIso}T12:00:00.000Z`,
+          publishedAt: `${todayIso}T12:00:00-03:00`,
+          publishedDateBrt: todayIso,
+          sourceCategory: 'OFFICIAL_GAZETTE',
           feedProvider: 'BING_NEWS_RSS',
         },
       ],
@@ -338,7 +886,12 @@ export async function searchEventsWebFree(params: {
         query: t.query,
         timeoutMs,
       });
-      return parseRssXmlItems(xml, t.provider);
+      return parseRssXmlItems(xml, t.provider, {
+        referenceDate,
+        maxPastDays: DEFAULT_MAX_RSS_PAST_DAYS,
+        maxFutureDays: DEFAULT_MAX_RSS_FUTURE_DAYS,
+        rejectInvalidDates: true,
+      });
     })
   );
 

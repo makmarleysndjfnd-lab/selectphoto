@@ -380,7 +380,8 @@ export function isPrivateOrLocalIp(ip: string): boolean {
  */
 export async function validateExternalUrl(
   rawUrl: string,
-  allowedDomains: readonly string[] = ALLOWED_INTEGRATION_DOMAINS
+  allowedDomains: readonly string[] = ALLOWED_INTEGRATION_DOMAINS,
+  options?: { allowedSuffixes?: readonly string[] }
 ): Promise<{ valid: boolean; error?: string; url?: URL }> {
   try {
     const parsed = new URL(rawUrl);
@@ -418,8 +419,20 @@ export async function validateExternalUrl(
       };
     }
 
-    // Verifica se o hostname está estritamente contido na lista de domínios autorizados
-    const domainAllowed = allowedDomains.includes(hostname as any);
+    // Verifica se o hostname está na lista fechada ou em sufixos institucionais explícitos
+    const suffixes = Array.isArray(options?.allowedSuffixes)
+      ? options!.allowedSuffixes
+          .map((s) => String(s || '').trim().toLowerCase().replace(/^\.+/, ''))
+          .filter(Boolean)
+      : [];
+
+    const exactAllowed = allowedDomains.includes(hostname as any);
+    const suffixAllowed =
+      !isPrivateOrLocalIp(hostname) &&
+      !/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) &&
+      suffixes.some((suffix) => hostname === suffix || hostname.endsWith(`.${suffix}`));
+
+    const domainAllowed = exactAllowed || suffixAllowed;
 
     if (!domainAllowed) {
       return {

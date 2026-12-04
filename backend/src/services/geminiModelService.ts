@@ -7,10 +7,115 @@ export const DEFAULT_GEMINI_SEARCH_MODEL = 'gemini-3-flash-preview';
 
 export const GEMINI_FALLBACK_CANDIDATES = [
   'gemini-3-flash-preview',
-  'gemini-3.0-flash',
   'gemini-2.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-3.0-flash',
   'gemini-2.0-flash',
 ];
+
+export const GEMINI_MODEL_COOLDOWN_MS = 180_000;
+
+export interface GeminiModelCooldownEntry {
+  modelId: string;
+  reason: 'UNAVAILABLE' | 'TIMEOUT';
+  until: number;
+  lastFailedAt: number;
+  failCount: number;
+}
+
+const modelCooldownRegistry = new Map<string, GeminiModelCooldownEntry>();
+
+function pruneExpiredCooldowns(now: number = Date.now()): void {
+  for (const [id, entry] of modelCooldownRegistry.entries()) {
+    if (entry.until <= now) {
+      modelCooldownRegistry.delete(id);
+    }
+  }
+}
+
+export function recordGeminiModelCooldown(
+  modelId: string,
+  reason: 'UNAVAILABLE' | 'TIMEOUT',
+  durationMs: number = GEMINI_MODEL_COOLDOWN_MS,
+  now: number = Date.now()
+): GeminiModelCooldownEntry | null {
+  const cleanId = normalizeGeminiModelId(modelId);
+  if (!cleanId) return null;
+  pruneExpiredCooldowns(now);
+  const safeDuration = Math.max(1, Math.trunc(durationMs));
+  const prev = modelCooldownRegistry.get(cleanId);
+  const entry: GeminiModelCooldownEntry = {
+    modelId: cleanId,
+    reason,
+    until: now + safeDuration,
+    lastFailedAt: now,
+    failCount: prev && prev.until > now ? prev.failCount + 1 : 1,
+  };
+  modelCooldownRegistry.set(cleanId, entry);
+  return entry;
+}
+
+export function isGeminiModelInCooldown(
+  modelId: string,
+  now: number = Date.now()
+): boolean {
+  const cleanId = normalizeGeminiModelId(modelId);
+  if (!cleanId) return false;
+  const entry = modelCooldownRegistry.get(cleanId);
+  if (!entry) return false;
+  return entry.until > now;
+}
+
+export function getGeminiModelCooldownInfo(
+  modelId: string,
+  now: number = Date.now()
+): {
+  inCooldown: boolean;
+  until: number | null;
+  remainingMs: number;
+  reason: 'UNAVAILABLE' | 'TIMEOUT' | null;
+  failCount: number;
+} {
+  const cleanId = normalizeGeminiModelId(modelId);
+  if (!cleanId) {
+    return { inCooldown: false, until: null, remainingMs: 0, reason: null, failCount: 0 };
+  }
+  const entry = modelCooldownRegistry.get(cleanId);
+  if (!entry || entry.until <= now) {
+    return { inCooldown: false, until: null, remainingMs: 0, reason: null, failCount: 0 };
+  }
+  return {
+    inCooldown: true,
+    until: entry.until,
+    remainingMs: Math.max(0, entry.until - now),
+    reason: entry.reason,
+    failCount: entry.failCount,
+  };
+}
+
+export function clearGeminiModelCooldown(modelId: string): void {
+  const cleanId = normalizeGeminiModelId(modelId);
+  if (cleanId) {
+    modelCooldownRegistry.delete(cleanId);
+  }
+}
+
+export function clearGeminiModelCooldowns(): void {
+  modelCooldownRegistry.clear();
+}
+
+export function listActiveGeminiModelCooldowns(
+  now: number = Date.now()
+): GeminiModelCooldownEntry[] {
+  const active: GeminiModelCooldownEntry[] = [];
+  for (const [, entry] of modelCooldownRegistry.entries()) {
+    if (entry.until > now) {
+      active.push({ ...entry });
+    }
+  }
+  return active;
+}
 
 export interface GeminiModelDescriptor {
   id: string;
@@ -111,10 +216,11 @@ export function isGeminiModelNotFoundError(err: any): boolean {
   );
 }
 
-function getModelPriorityScore(modelId: string): number {
-  const lower = modelId.toLowerCase();
+export function getModelPriorityScore(modelId: string): number {
+  const lower = String(modelId || '').trim().toLowerCase();
+  if (!lower) return -1000;
 
-  // Exclui modelos especializados não-texto / imagem / vídeo / TTS / áudio puro
+  // Exclui modelos especializados não-texto / imagem / vídeo / TTS / áudio / transcrição
   if (
     lower.includes('embedding') ||
     lower.includes('aqa') ||
@@ -124,46 +230,84 @@ function getModelPriorityScore(modelId: string): number {
     lower.includes('robotics') ||
     lower.includes('computer-use') ||
     lower.includes('-tts') ||
-    lower.includes('-image')
+    lower.includes('-image') ||
+    lower.includes('transcribe')
   ) {
     return -1000;
   }
 
-  let score = 0;
-
-  // Prioridade absoluta: família Gemini 3 Flash mais recente
-  const v3FlashMatch = /^gemini-3(?:\.(\d+))?-flash(.*)$/i.exec(lower);
-  if (v3FlashMatch) {
-    const minor = Number(v3FlashMatch[1] || 0);
-    const suffix = v3FlashMatch[2] || '';
-    const isLite = suffix.includes('lite');
-    const isPreview = suffix.includes('preview') || suffix.includes('exp');
-    score = (isLite ? 8500 : 10000) + minor * 100 - (isPreview ? 10 : 0);
-    return score;
+  // Rebaixamento explícito de variantes 3.7 e 3.8 (alta latência 35s-101s e alto índice de 503)
+  if (/^gemini-3\.8\b/i.test(lower)) {
+    return lower.includes('flash') ? 2150 : 2050;
+  }
+  if (/^gemini-3\.7\b/i.test(lower)) {
+    return lower.includes('flash') ? 2350 : 2250;
   }
 
-  if (/^gemini-3.*flash/i.test(lower)) {
-    return lower.includes('lite') ? 8200 : 9500;
-  }
+  // Topo absoluto: modelos Flash mais rápidos e estáveis
+  if (/^gemini-3-flash-preview$/i.test(lower)) return 10000;
+  if (/^gemini-3(?:\.0)?-flash$/i.test(lower)) return 9800;
+  if (/^gemini-2\.5-flash$/i.test(lower)) return 9500;
+  if (/^gemini-2\.5-flash(?!.*lite)/i.test(lower)) return 9200;
 
-  // Próximas famílias Flash: 2.5 Flash > 2.5 Flash Lite > 2.0 Flash > outros Flash
-  if (/^gemini-2\.5-flash$/i.test(lower)) return 7500;
-  if (/^gemini-2\.5-flash(?!.*lite)/i.test(lower)) return 7400;
-  if (/^gemini-2\.5-flash-lite/i.test(lower)) return 6800;
-  if (/^gemini-2\.0-flash(?!.*lite)/i.test(lower)) return 6200;
-  if (/^gemini-2\.0-flash-lite/i.test(lower)) return 5800;
-  if (lower.startsWith('gemini-') && lower.includes('flash')) return 5000;
+  // Variantes Flash-Lite no pelotão de frente (baixa latência e alta disponibilidade)
+  if (/^gemini-3\.5-flash-lite/i.test(lower)) return 8850;
+  if (/^gemini-3(?:\.\d+)?-flash-lite(?!.*preview)/i.test(lower)) return 8750;
+  if (/^gemini-3(?:\.\d+)?-flash-lite/i.test(lower)) return 8700;
+  if (/^gemini-2\.5-flash-lite/i.test(lower)) return 8600;
+  if (/^gemini-flash-lite-latest$/i.test(lower)) return 8400;
+  if (/^gemini-2\.0-flash-lite/i.test(lower)) return 8200;
+  if (lower.startsWith('gemini-') && lower.includes('flash-lite')) return 8000;
 
-  // Modelos Pro como fallback secundário caso a chave só tenha Pro
+  // Outras variantes Flash rápidas (3.5/3.6/2.0/latest) antes de Pro e 3.7/3.8
+  if (/^gemini-3\.5-flash/i.test(lower)) return 7650;
+  if (/^gemini-3\.6-flash/i.test(lower)) return 7550;
+  if (/^gemini-flash-latest$/i.test(lower)) return 7400;
+  if (/^gemini-2\.0-flash/i.test(lower)) return 7100;
+  if (/^gemini-3.*flash/i.test(lower)) return 6800;
+  if (lower.startsWith('gemini-') && lower.includes('flash')) return 6000;
+
+  // Modelos Pro como fallback secundário antes das variantes 3.7/3.8 instáveis
   if (/^gemini-3.*pro/i.test(lower)) return 4500;
-  if (/^gemini-2\.5-pro/i.test(lower)) return 4000;
-  if (lower.startsWith('gemini-') && lower.includes('pro')) return 3000;
+  if (/^gemini-2\.5-pro/i.test(lower)) return 4200;
+  if (lower.startsWith('gemini-') && lower.includes('pro')) return 3500;
 
   if (lower.startsWith('gemini-')) return 1000;
   return -100;
 }
 
-export function rankAndFilterGeminiModels(rawItems: any[]): GeminiModelDescriptor[] {
+export function getEffectiveModelScore(
+  modelId: string,
+  now: number = Date.now()
+): number {
+  const baseScore = getModelPriorityScore(modelId);
+  if (baseScore < 0) return baseScore;
+  if (isGeminiModelInCooldown(modelId, now)) {
+    return baseScore - 20000;
+  }
+  return baseScore;
+}
+
+export function getGeminiModelFamily(modelId: string): string {
+  const lower = normalizeGeminiModelId(modelId).toLowerCase();
+  if (/^gemini-3\.[78]\b/.test(lower)) return 'gemini-3-unstable';
+  if (/^gemini-3.*flash-lite/.test(lower)) return 'gemini-3-flash-lite';
+  if (/^gemini-3(?:\.0)?-flash/.test(lower)) return 'gemini-3-flash';
+  if (/^gemini-3\.\d+-flash/.test(lower)) return 'gemini-3x-flash';
+  if (/^gemini-2\.5-flash-lite/.test(lower)) return 'gemini-2.5-flash-lite';
+  if (/^gemini-2\.5-flash/.test(lower)) return 'gemini-2.5-flash';
+  if (/^gemini-2\.0-flash-lite/.test(lower)) return 'gemini-2.0-flash-lite';
+  if (/^gemini-2\.0-flash/.test(lower)) return 'gemini-2.0-flash';
+  if (/^gemini-flash-lite/.test(lower)) return 'gemini-flash-lite-latest';
+  if (/^gemini-flash/.test(lower)) return 'gemini-flash-latest';
+  if (lower.includes('pro')) return 'gemini-pro';
+  return 'gemini-other';
+}
+
+export function rankAndFilterGeminiModels(
+  rawItems: any[],
+  now: number = Date.now()
+): GeminiModelDescriptor[] {
   const dedup = new Map<string, GeminiModelDescriptor>();
 
   for (const item of rawItems) {
@@ -202,7 +346,7 @@ export function rankAndFilterGeminiModels(rawItems: any[]): GeminiModelDescripto
   }
 
   const sorted = Array.from(dedup.values()).sort((a, b) => {
-    const scoreDiff = getModelPriorityScore(b.id) - getModelPriorityScore(a.id);
+    const scoreDiff = getEffectiveModelScore(b.id, now) - getEffectiveModelScore(a.id, now);
     if (scoreDiff !== 0) return scoreDiff;
     return a.id.localeCompare(b.id);
   });
@@ -430,22 +574,55 @@ export async function resolveActiveGeminiModel(params: {
   apiKey: string;
   aiClient?: GeminiClientLike | null;
   forceDiscover?: boolean;
+  now?: number;
 }): Promise<{
   model: string;
   candidates: string[];
   availableModels: GeminiModelDescriptor[];
   fromSavedConfig: boolean;
 }> {
-  const { companyId, apiKey, aiClient, forceDiscover = false } = params;
+  const { companyId, apiKey, aiClient, forceDiscover = false, now = Date.now() } = params;
   const saved = await getCompanyGeminiMetadata(companyId);
 
   if (saved.geminiModel && !forceDiscover) {
+    const savedInCooldown = isGeminiModelInCooldown(saved.geminiModel, now);
+    const extraPool = [...saved.availableModels, ...GEMINI_FALLBACK_CANDIDATES]
+      .map((m) => normalizeGeminiModelId(m))
+      .filter((m) => m && m !== saved.geminiModel && getModelPriorityScore(m) >= 0);
+
+    const uniqueSortedExtras = Array.from(new Set(extraPool)).sort(
+      (a, b) => getEffectiveModelScore(b, now) - getEffectiveModelScore(a, now)
+    );
+
+    if (!savedInCooldown) {
+      return {
+        model: saved.geminiModel,
+        candidates: [saved.geminiModel, ...uniqueSortedExtras],
+        availableModels: [],
+        fromSavedConfig: true,
+      };
+    }
+
+    // Modelo salvo está em cooldown (503/timeout nos últimos 180s):
+    // promove temporariamente o próximo candidato rápido e saudável
+    const healthyCandidate = uniqueSortedExtras.find((m) => !isGeminiModelInCooldown(m, now));
+    if (healthyCandidate) {
+      const ordered = [
+        ...uniqueSortedExtras.filter((m) => !isGeminiModelInCooldown(m, now)),
+        saved.geminiModel,
+        ...uniqueSortedExtras.filter((m) => isGeminiModelInCooldown(m, now)),
+      ];
+      return {
+        model: healthyCandidate,
+        candidates: ordered,
+        availableModels: [],
+        fromSavedConfig: false,
+      };
+    }
+
     return {
       model: saved.geminiModel,
-      candidates: [
-        saved.geminiModel,
-        ...GEMINI_FALLBACK_CANDIDATES.filter((m) => m !== saved.geminiModel),
-      ],
+      candidates: [saved.geminiModel, ...uniqueSortedExtras],
       availableModels: [],
       fromSavedConfig: true,
     };
@@ -458,16 +635,20 @@ export async function resolveActiveGeminiModel(params: {
     availableModels = [];
   }
 
-  const candidateIds: string[] = [];
+  const rawPool: string[] = [];
   for (const m of availableModels) {
-    if (!candidateIds.includes(m.id)) candidateIds.push(m.id);
+    if (!rawPool.includes(m.id)) rawPool.push(m.id);
   }
-  if (saved.geminiModel && !candidateIds.includes(saved.geminiModel)) {
-    candidateIds.push(saved.geminiModel);
+  if (saved.geminiModel && !rawPool.includes(saved.geminiModel)) {
+    rawPool.push(saved.geminiModel);
   }
   for (const fallback of GEMINI_FALLBACK_CANDIDATES) {
-    if (!candidateIds.includes(fallback)) candidateIds.push(fallback);
+    if (!rawPool.includes(fallback)) rawPool.push(fallback);
   }
+
+  const candidateIds = rawPool.sort(
+    (a, b) => getEffectiveModelScore(b, now) - getEffectiveModelScore(a, now)
+  );
 
   const primary = candidateIds[0] || DEFAULT_GEMINI_SEARCH_MODEL;
 
@@ -544,27 +725,76 @@ export function isGeminiFailoverableError(err: any): {
   return { failover: false, reason: null, httpStatus: status };
 }
 
-function pickDistinctFlashCandidate(
+export function pickDiverseLevel3Candidates(
   primaryModel: string,
   fallbackModel: string | null,
-  detectedModels: string[]
-): string | null {
+  detectedModels: string[],
+  maxCount: number = 3,
+  now: number = Date.now()
+): string[] {
   const excluded = new Set([primaryModel, fallbackModel].filter(Boolean));
-  const pool = [...detectedModels, ...GEMINI_FALLBACK_CANDIDATES]
+  const poolRaw = [...detectedModels, ...GEMINI_FALLBACK_CANDIDATES]
     .map((m) => normalizeGeminiModelId(m))
-    .filter(Boolean);
+    .filter((m) => Boolean(m) && !excluded.has(m) && getModelPriorityScore(m) >= 0);
 
-  for (const candidate of pool) {
-    if (!excluded.has(candidate) && candidate.toLowerCase().includes('flash')) {
-      return candidate;
+  const uniquePool = Array.from(new Set(poolRaw)).sort((a, b) => {
+    const scoreDiff = getEffectiveModelScore(b, now) - getEffectiveModelScore(a, now);
+    if (scoreDiff !== 0) return scoreDiff;
+    return a.localeCompare(b);
+  });
+
+  const usedFamilies = new Set<string>(
+    [primaryModel, fallbackModel].filter((m): m is string => Boolean(m)).map(getGeminiModelFamily)
+  );
+
+  const picked: string[] = [];
+
+  // Passada 1: máxima diversidade de família (1 variante por família não utilizada ainda)
+  for (const candidate of uniquePool) {
+    if (picked.length >= maxCount) break;
+    const family = getGeminiModelFamily(candidate);
+    if (!usedFamilies.has(family)) {
+      usedFamilies.add(family);
+      picked.push(candidate);
     }
   }
-  for (const candidate of pool) {
-    if (!excluded.has(candidate)) {
-      return candidate;
+
+  // Passada 2: se faltarem slots até maxCount, preenche com os melhores candidatos restantes
+  for (const candidate of uniquePool) {
+    if (picked.length >= maxCount) break;
+    if (!picked.includes(candidate)) {
+      picked.push(candidate);
     }
   }
-  return null;
+
+  return picked;
+}
+
+function orderStepsWithCooldownAwareness(
+  steps: GeminiExecutionStep[],
+  now: number
+): GeminiExecutionStep[] {
+  const healthy: GeminiExecutionStep[] = [];
+  const cooledDown: GeminiExecutionStep[] = [];
+
+  for (const step of steps) {
+    if (isGeminiModelInCooldown(step.model, now)) {
+      cooledDown.push(step);
+    } else {
+      healthy.push(step);
+    }
+  }
+
+  cooledDown.sort((a, b) => {
+    const infoA = getGeminiModelCooldownInfo(a.model, now);
+    const infoB = getGeminiModelCooldownInfo(b.model, now);
+    if (infoA.remainingMs !== infoB.remainingMs) {
+      return infoA.remainingMs - infoB.remainingMs;
+    }
+    return getModelPriorityScore(b.model) - getModelPriorityScore(a.model);
+  });
+
+  return [...healthy, ...cooledDown];
 }
 
 export function buildGeminiExecutionPlan(params: {
@@ -575,18 +805,20 @@ export function buildGeminiExecutionPlan(params: {
   backupApiKey?: string | null;
   backupMaskedKey?: string | null;
   detectedModels?: string[];
+  now?: number;
 }): GeminiExecutionStep[] {
+  const now = params.now ?? Date.now();
   const primaryKey = String(params.primaryApiKey || '').trim();
   const primaryModel = normalizeGeminiModelId(params.primaryModel) || DEFAULT_GEMINI_SEARCH_MODEL;
   const fallbackModel = normalizeGeminiModelId(params.fallbackModel) || null;
   const backupKey = String(params.backupApiKey || '').trim() || null;
   const detectedModels = Array.isArray(params.detectedModels) ? params.detectedModels : [];
 
-  const rawSteps: GeminiExecutionStep[] = [];
+  const primarySteps: GeminiExecutionStep[] = [];
 
   if (primaryKey) {
     // Nível 1: Chave Principal + Modelo A
-    rawSteps.push({
+    primarySteps.push({
       apiKey: primaryKey,
       keySource: 'PRIMARY',
       model: primaryModel,
@@ -596,7 +828,7 @@ export function buildGeminiExecutionPlan(params: {
 
     // Nível 2: Chave Principal + Modelo B (Failover configurado)
     if (fallbackModel && fallbackModel !== primaryModel) {
-      rawSteps.push({
+      primarySteps.push({
         apiKey: primaryKey,
         keySource: 'PRIMARY',
         model: fallbackModel,
@@ -605,22 +837,30 @@ export function buildGeminiExecutionPlan(params: {
       });
     }
 
-    // Nível 3: Chave Principal + no máximo 1 modelo Flash alternativo distinto
-    const altFlash = pickDistinctFlashCandidate(primaryModel, fallbackModel, detectedModels);
-    if (altFlash) {
-      rawSteps.push({
+    // Nível 3: Chave Principal + até 3 variantes distintas com diversidade de família
+    const level3Models = pickDiverseLevel3Candidates(
+      primaryModel,
+      fallbackModel,
+      detectedModels,
+      3,
+      now
+    );
+    for (const model of level3Models) {
+      primarySteps.push({
         apiKey: primaryKey,
         keySource: 'PRIMARY',
-        model: altFlash,
+        model,
         planRole: 'FALLBACK_MODEL',
         maskedKey: params.primaryMaskedKey || null,
       });
     }
   }
 
-  // Nível 4: Chave Espelho (Backup) + Modelo A -> Modelo B
+  const backupSteps: GeminiExecutionStep[] = [];
+
+  // Nível 4: Chave Espelho (Backup) + Modelo A -> Modelo B -> alternativa rápida saudável
   if (backupKey && backupKey !== primaryKey) {
-    rawSteps.push({
+    backupSteps.push({
       apiKey: backupKey,
       keySource: 'BACKUP',
       model: primaryModel,
@@ -628,7 +868,7 @@ export function buildGeminiExecutionPlan(params: {
       maskedKey: params.backupMaskedKey || null,
     });
     if (fallbackModel && fallbackModel !== primaryModel) {
-      rawSteps.push({
+      backupSteps.push({
         apiKey: backupKey,
         keySource: 'BACKUP',
         model: fallbackModel,
@@ -636,7 +876,30 @@ export function buildGeminiExecutionPlan(params: {
         maskedKey: params.backupMaskedKey || null,
       });
     }
+    if (isGeminiModelInCooldown(primaryModel, now)) {
+      const backupExtras = pickDiverseLevel3Candidates(
+        primaryModel,
+        fallbackModel,
+        detectedModels,
+        2,
+        now
+      );
+      for (const m of backupExtras) {
+        backupSteps.push({
+          apiKey: backupKey,
+          keySource: 'BACKUP',
+          model: m,
+          planRole: 'BACKUP_KEY',
+          maskedKey: params.backupMaskedKey || null,
+        });
+      }
+    }
   }
+
+  const rawSteps = [
+    ...orderStepsWithCooldownAwareness(primarySteps, now),
+    ...orderStepsWithCooldownAwareness(backupSteps, now),
+  ];
 
   const seen = new Set<string>();
   const deduped: GeminiExecutionStep[] = [];
@@ -684,6 +947,7 @@ export async function executeGeminiPlanWithFailover<T>(params: {
 
     try {
       const result = await executeStep(step, i);
+      clearGeminiModelCooldown(step.model);
       attempts.push({
         planRole: step.planRole,
         keySource: step.keySource,
@@ -702,6 +966,9 @@ export async function executeGeminiPlanWithFailover<T>(params: {
     } catch (err: any) {
       lastError = err;
       const failInfo = isGeminiFailoverableError(err);
+      if (failInfo.reason === 'UNAVAILABLE' || failInfo.reason === 'TIMEOUT') {
+        recordGeminiModelCooldown(step.model, failInfo.reason);
+      }
       if (!firstFailReason && failInfo.reason) {
         firstFailReason = `${failInfo.reason} (${step.model})`;
       }
