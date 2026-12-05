@@ -489,19 +489,19 @@ test('Etapa 36: Descoberta Dinâmica Gemini (Fallback 404 -> Gemini 3 Flash + Mo
   setGeminiClientOverrideForTests(aiMockFactory);
   setEventSearchAiClientOverrideForTests(aiMockFactory);
 
-  // 1a. Endpoint GET /integrations/gemini/models filtra embedContent e prioriza Gemini 3 Flash
+  // 1a. Endpoint GET /integrations/gemini/models filtra embedContent e prioriza Gemini 2.5 Flash (GA)
   const modelsRes = await apiJson(
     baseUrl,
     `/api/superadmin/companies/${companyA.id}/integrations/gemini/models`,
     { token: saToken }
   );
   assert.equal(modelsRes.status, 200);
-  assert.equal(modelsRes.json?.recommendedModel, 'gemini-3-flash-preview');
+  assert.equal(modelsRes.json?.recommendedModel, 'gemini-2.5-flash');
   const modelIds = (modelsRes.json?.models || []).map((m: any) => m.id);
-  assert.equal(modelIds[0], 'gemini-3-flash-preview');
+  assert.equal(modelIds[0], 'gemini-2.5-flash');
   assert.ok(!modelIds.includes('text-embedding-004'));
 
-  // 1b. Testar Conexão recebe 404 em gemini-2.5-flash -> descobre e migra para gemini-3-flash-preview automaticamente!
+  // 1b. Testar Conexão recebe 404 em gemini-2.5-flash -> descobre e migra para gemini-2.0-flash (GA) automaticamente!
   const testConnRes = await apiJson(
     baseUrl,
     `/api/superadmin/companies/${companyA.id}/integrations/gemini/test`,
@@ -509,12 +509,12 @@ test('Etapa 36: Descoberta Dinâmica Gemini (Fallback 404 -> Gemini 3 Flash + Mo
   );
   assert.equal(testConnRes.status, 200);
   assert.equal(testConnRes.json?.success, true);
-  assert.equal(testConnRes.json?.activeModel, 'gemini-3-flash-preview');
+  assert.equal(testConnRes.json?.activeModel, 'gemini-2.5-flash-lite');
   assert.equal(testConnRes.json?.autoSwitchedFrom, 'gemini-2.5-flash');
 
   // Confirma persistência automática em CompanyIntegration.configMetadata.geminiModel
   const persistedMeta = await getCompanyGeminiMetadata(companyA.id);
-  assert.equal(persistedMeta.geminiModel, 'gemini-3-flash-preview');
+  assert.equal(persistedMeta.geminiModel, 'gemini-2.5-flash-lite');
 
   // 1c. Atualizar apenas modelo customizado em PUT /gemini sem reenviar apiKey (preserva chave e testa uso direto!)
   const customModelPut = await apiJson(
@@ -560,9 +560,9 @@ test('Etapa 36: Descoberta Dinâmica Gemini (Fallback 404 -> Gemini 3 Flash + Mo
     body: { city: `Mineiros E36 ${suffix}`, force: true },
   });
   assert.equal(search404FallbackRes.status, 200);
-  assert.equal(search404FallbackRes.json?.searchMeta?.model, 'gemini-3-flash-preview');
+  assert.equal(search404FallbackRes.json?.searchMeta?.model, 'gemini-2.5-flash-lite');
   const updatedMetaAfterSearch = await getCompanyGeminiMetadata(companyA.id);
-  assert.equal(updatedMetaAfterSearch.geminiModel, 'gemini-3-flash-preview');
+  assert.equal(updatedMetaAfterSearch.geminiModel, 'gemini-2.5-flash-lite');
 
   const usageLogsA = await prisma.apiUsageLog.findMany({
     where: { companyId: companyA.id, provider: 'GEMINI', operation: 'EVENTS_SEARCH' },

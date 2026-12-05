@@ -676,90 +676,90 @@ export function buildFreeWebSearchQueries(params: {
 }): string[] {
   const { mode, city, stateUF, config, referenceDate = new Date() } = params;
   const todayBrt = formatDateBrt(referenceDate);
+  const horizonDays = Math.max(1, Number(config?.horizonDays || 90));
+  const windowEndBrt = addDaysToDateIso(todayBrt, horizonDays);
   const currentYear = Number(todayBrt.slice(0, 4)) || new Date().getFullYear();
   const currentMonth = Number(todayBrt.slice(5, 7)) || 1;
-  const yearClause =
-    currentMonth >= 9 ? `${currentYear} OR ${currentYear + 1}` : `${currentYear}`;
+  const endYear = Number(windowEndBrt.slice(0, 4)) || currentYear;
+
+  const targetYearsSet = new Set<number>([currentYear]);
+  for (let y = currentYear; y <= endYear; y++) {
+    targetYearsSet.add(y);
+  }
+  if (currentMonth >= 9 && targetYearsSet.size === 1) {
+    targetYearsSet.add(currentYear + 1);
+  }
+  const targetYears = Array.from(targetYearsSet).sort((a, b) => a - b);
+  const yearClause = targetYears.length > 1 ? targetYears.join(' OR ') : `${currentYear}`;
 
   const cleanCity = String(city || '').replace(/"/g, '').trim();
   const resolvedUf = inferStateUf(cleanCity, stateUF);
+  const cityNameOnly = cleanCity.replace(/\s*[-/,]\s*[A-Za-z]{2}$/, '').trim() || cleanCity;
 
   const targetTerm =
     mode === 'CITY'
-      ? `"${cleanCity}"`
+      ? resolvedUf
+        ? `"${cityNameOnly}" ${resolvedUf}`
+        : `"${cityNameOnly}"`
       : `"${STATE_NAMES_PT[resolvedUf] || resolvedUf}"`;
 
   const enabledTypes = Array.isArray(config.eventTypes)
     ? config.eventTypes.filter((t) => t.enabled !== false).map((t) => t.name.trim())
     : [];
 
+  // Consultas amplas de alta cobertura (sem operador site: restritivo)
   const q1 = `${targetTerm} (rodeio OR "exposição agropecuária" OR cavalgada OR expoagro) (${yearClause})`;
   const q2 = `${targetTerm} (feira OR "festa municipal" OR "aniversário da cidade" OR festival OR show) (${yearClause})`;
 
-  const extraTerms: string[] = ['circo', 'parque de diversões'];
+  const extraTerms: string[] = [
+    'calendário',
+    'programação',
+    '"agenda de eventos"',
+    'circo',
+    '"parque de diversões"',
+  ];
   for (const tRaw of enabledTypes) {
     const tLower = tRaw.toLowerCase();
     if (tLower.includes('circo') || tLower.includes('parque') || tLower.includes('show')) continue;
     const clean = tLower.replace(/[^a-z0-9çãéíóúâêôà\s]/gi, '').trim();
-    if (clean && !extraTerms.includes(clean) && extraTerms.length < 4) {
+    if (clean && !extraTerms.includes(`"${clean}"`) && extraTerms.length < 7) {
       extraTerms.push(`"${clean}"`);
     }
   }
   const q3 = `${targetTerm} (${extraTerms.join(' OR ')}) (${yearClause})`;
 
-  // Modalidades prioritárias para combinar região + fontes institucionais oficiais
-  const modalityTerms = Array.from(
+  const nextYearTerms = Array.from(
     new Set([
-      '"festa municipal"',
-      '"aniversário da cidade"',
-      '"exposição agropecuária"',
+      'calendário',
+      'programação',
+      '"agenda de eventos"',
+      'exposição',
       'rodeio',
       'feira',
-      'festival',
+      'show',
       ...enabledTypes
         .slice(0, 3)
         .map((t) => `"${t.toLowerCase().replace(/"/g, '').trim()}"`),
     ])
-  ).slice(0, 7);
+  );
+  const qNextYear =
+    targetYears.length > 1
+      ? `${targetTerm} (${nextYearTerms.join(' OR ')}) ${targetYears[targetYears.length - 1]}`
+      : null;
 
   const regionalHint = resolvedUf ? REGIONAL_SOURCE_HINTS_BY_UF[resolvedUf] : undefined;
 
-  // q4: Fontes institucionais oficiais — Portais de Prefeituras e Diários Oficiais combinados com região + modalidades
-  const govSites = [
-    'site:gov.br',
-    'site:diariomunicipal.com.br',
-    ...(regionalHint ? [`site:${regionalHint.govSuffix}`] : []),
-    'prefeitura',
-    '"diário oficial"',
-  ];
-  const q4 = `${targetTerm} (${govSites.join(' OR ')}) (${modalityTerms.join(' OR ')}) (${yearClause})`;
+  // Consultas institucionais separadas das amplas, com no máximo 1 operador site: por query
+  const govSiteOp = regionalHint ? `site:${regionalHint.govSuffix}` : 'site:gov.br';
+  const qGov = `${targetTerm} ${govSiteOp} (calendário OR programação OR "festa municipal" OR exposição OR feira) (${yearClause})`;
 
-  // q5: Sindicatos Rurais, Federações Agropecuárias e Parques de Exposição combinados com região + modalidades rurais
-  const ruralSites = [
-    '"sindicato rural"',
-    '"sindicato dos produtores"',
-    '"parque de exposições"',
-    'site:cnabrasil.org.br',
-    ...(regionalHint && regionalHint.ruralDomain !== 'cnabrasil.org.br'
-      ? [`site:${regionalHint.ruralDomain}`]
-      : []),
-  ];
-  const ruralModalities = Array.from(
-    new Set([
-      'expoagro',
-      '"exposição agropecuária"',
-      'rodeio',
-      'cavalgada',
-      'feira',
-      ...enabledTypes
-        .filter((t) => /agro|exposi|rodeio|feira|show/i.test(t))
-        .slice(0, 2)
-        .map((t) => `"${t.toLowerCase().replace(/"/g, '').trim()}"`),
-    ])
-  );
-  const q5 = `${targetTerm} (${ruralSites.join(' OR ')}) (${ruralModalities.join(' OR ')}) (${yearClause})`;
+  const ruralSiteOp =
+    regionalHint && regionalHint.ruralDomain !== 'cnabrasil.org.br'
+      ? `site:${regionalHint.ruralDomain}`
+      : 'site:cnabrasil.org.br';
+  const qRural = `${targetTerm} ${ruralSiteOp} (expoagro OR "exposição agropecuária" OR rodeio OR cavalgada OR feira) (${yearClause})`;
 
-  return [q1, q2, q3, q4, q5];
+  return [q1, q2, q3, ...(qNextYear ? [qNextYear] : []), qGov, qRural];
 }
 
 async function fetchRssXmlWithSsrfGuard(params: {
@@ -810,8 +810,13 @@ export async function searchEventsWebFree(params: {
     config,
     referenceDate = new Date(),
     timeoutMs = DEFAULT_RSS_TIMEOUT_MS,
-    maxItems = 40,
+    maxItems = 60,
   } = params;
+
+  const effectiveMaxFutureDays = Math.max(
+    DEFAULT_MAX_RSS_FUTURE_DAYS,
+    Number(config?.horizonDays || 0)
+  );
 
   const queries = buildFreeWebSearchQueries({
     mode,
@@ -889,7 +894,7 @@ export async function searchEventsWebFree(params: {
       return parseRssXmlItems(xml, t.provider, {
         referenceDate,
         maxPastDays: DEFAULT_MAX_RSS_PAST_DAYS,
-        maxFutureDays: DEFAULT_MAX_RSS_FUTURE_DAYS,
+        maxFutureDays: effectiveMaxFutureDays,
         rejectInvalidDates: true,
       });
     })
@@ -898,13 +903,15 @@ export async function searchEventsWebFree(params: {
   let feedsSucceeded = 0;
   let feedsFailed = 0;
   const feedErrors: string[] = [];
-  const rawItems: FreeWebNewsItem[] = [];
+  const perTaskItems: FreeWebNewsItem[][] = [];
 
   for (let i = 0; i < results.length; i++) {
     const res = results[i];
     if (res.status === 'fulfilled') {
       feedsSucceeded++;
-      rawItems.push(...res.value);
+      if (res.value.length > 0) {
+        perTaskItems.push(res.value);
+      }
     } else {
       feedsFailed++;
       feedErrors.push(`${tasks[i].provider}: ${res.reason?.message || String(res.reason)}`);
@@ -915,15 +922,25 @@ export async function searchEventsWebFree(params: {
   const seenTitles = new Set<string>();
   const deduped: FreeWebNewsItem[] = [];
 
-  for (const item of rawItems) {
-    const urlKey = normalizeUrlDedupeKey(item.link);
-    const titleKey = normalizeTitleSlug(item.title);
-    if (!urlKey || !titleKey) continue;
-    if (seenUrls.has(urlKey) || seenTitles.has(titleKey)) continue;
-    seenUrls.add(urlKey);
-    seenTitles.add(titleKey);
-    deduped.push(item);
-    if (deduped.length >= maxItems) break;
+  // Intercalamento round-robin entre consultas/provedores para que uma única query não monopolize o limite
+  let maxBucketLen = 0;
+  for (const bucket of perTaskItems) {
+    if (bucket.length > maxBucketLen) maxBucketLen = bucket.length;
+  }
+
+  for (let idx = 0; idx < maxBucketLen && deduped.length < maxItems; idx++) {
+    for (const bucket of perTaskItems) {
+      if (idx >= bucket.length) continue;
+      const item = bucket[idx];
+      const urlKey = normalizeUrlDedupeKey(item.link);
+      const titleKey = normalizeTitleSlug(item.title);
+      if (!urlKey || !titleKey) continue;
+      if (seenUrls.has(urlKey) || seenTitles.has(titleKey)) continue;
+      seenUrls.add(urlKey);
+      seenTitles.add(titleKey);
+      deduped.push(item);
+      if (deduped.length >= maxItems) break;
+    }
   }
 
   return {

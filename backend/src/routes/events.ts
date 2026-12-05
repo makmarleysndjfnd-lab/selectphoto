@@ -901,6 +901,10 @@ router.post('/search', authenticateToken, async (req: AuthRequest, res: Response
 
       providerResponded = true;
 
+      console.info(
+        `[EVENTS_SEARCH] city="${sanitizedCity}" horizonDays=${searchConfig.horizonDays} events=${pipelineOut.events?.length ?? 0} model=${pipelineOut.searchMeta?.usedModel} plan=${pipelineOut.searchMeta?.usedPlan} failoverUsed=${pipelineOut.searchMeta?.failoverUsed} attempts=${pipelineOut.searchMeta?.attemptsCount ?? 1}`
+      );
+
       if (companyId) {
         await recordCompanyApiUsageLog({
           companyId,
@@ -1514,6 +1518,10 @@ router.get('/state-radar', authenticateToken, async (req: AuthRequest, res: Resp
       }
 
       providerResponded = true;
+
+      console.info(
+        `[STATE_RADAR] state="${stateUF}" horizonDays=${searchConfig.horizonDays} events=${radarOut.events?.length ?? 0} model=${radarOut.searchMeta?.usedModel} plan=${radarOut.searchMeta?.usedPlan} failoverUsed=${radarOut.searchMeta?.failoverUsed} attempts=${radarOut.searchMeta?.attemptsCount ?? 1}`
+      );
 
       if (companyId) {
         await recordCompanyApiUsageLog({

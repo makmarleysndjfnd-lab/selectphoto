@@ -196,14 +196,15 @@ test('1. Ranking Gemini prioriza modelos rápidos e estáveis no topo, rebaixa 3
   const ranked = rankAndFilterGeminiModels(rawCatalog);
   const ids = ranked.map((m) => m.id);
 
-  assert.equal(ids[0], 'gemini-3-flash-preview', 'gemini-3-flash-preview deve ficar no topo');
+  assert.equal(ids[0], 'gemini-2.5-flash', 'gemini-2.5-flash (GA) deve ficar no topo');
   assert.equal(ranked[0].recommended, true);
-  assert.equal(ids[1], 'gemini-2.5-flash', 'gemini-2.5-flash deve ficar em 2º lugar no topo');
+  assert.equal(ids[1], 'gemini-2.5-flash-lite', 'gemini-2.5-flash-lite deve ficar em 2º lugar');
 
-  // Flash-Lite no pelotão da frente antes de 3.7 e 3.8
-  assert.ok(ids.indexOf('gemini-3.5-flash-lite') < ids.indexOf('gemini-3.7-flash'));
-  assert.ok(ids.indexOf('gemini-2.5-flash-lite') < ids.indexOf('gemini-3.7-flash'));
-  assert.ok(ids.indexOf('gemini-2.0-flash') < ids.indexOf('gemini-3.7-flash'));
+  // Modelos GA e Flash-Lite no pelotão da frente antes de preview, 3.7 e 3.8
+  assert.ok(ids.indexOf('gemini-2.5-flash') < ids.indexOf('gemini-3-flash-preview'));
+  assert.ok(ids.indexOf('gemini-2.5-flash-lite') < ids.indexOf('gemini-3-flash-preview'));
+  assert.ok(ids.indexOf('gemini-2.0-flash') < ids.indexOf('gemini-3-flash-preview'));
+  assert.ok(ids.indexOf('gemini-3-flash-preview') < ids.indexOf('gemini-3.7-flash'));
 
   // 3.7 e 3.8 rebaixados para o fim da lista
   assert.ok(
@@ -243,7 +244,7 @@ test('1. Ranking Gemini prioriza modelos rápidos e estáveis no topo, rebaixa 3
   assert.equal(level3Steps.length, 3, 'Nível 3 deve conter exatamente 3 passos de fallback');
   assert.deepEqual(
     level3Steps.map((s) => s.model),
-    ['gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-3.5-flash-lite']
+    ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']
   );
   assert.equal(
     new Set(level3Steps.map((s) => getGeminiModelFamily(s.model))).size,
@@ -287,7 +288,7 @@ test('2. Cooldown em memória de 180s em 503/Timeout rebaixa modelo temporariame
   });
   assert.equal(
     planDuringCooldown[0].model,
-    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash-lite',
     'Modelo saudável fora de cooldown deve ser priorizado na frente dos modelos em cooldown'
   );
   assert.ok(
@@ -331,10 +332,10 @@ test('2. Cooldown em memória de 180s em 503/Timeout rebaixa modelo temporariame
       return { ok: true, model: step.model };
     },
   });
-  assert.equal(failoverOut.usedStep.model, 'gemini-3-flash-preview');
+  assert.equal(failoverOut.usedStep.model, 'gemini-2.5-flash');
   assert.equal(isGeminiModelInCooldown('gemini-3.7-flash'), true);
   assert.equal(getGeminiModelCooldownInfo('gemini-3.7-flash').reason, 'UNAVAILABLE');
-  assert.equal(isGeminiModelInCooldown('gemini-3-flash-preview'), false);
+  assert.equal(isGeminiModelInCooldown('gemini-2.5-flash'), false);
 
   // 2c. Integração HTTP real em /api/events/search com cenário idêntico ao incidente (3.7-flash dando 503 sem Plano B)
   clearGeminiModelCooldowns();
@@ -444,10 +445,10 @@ test('2. Cooldown em memória de 180s em 503/Timeout rebaixa modelo temporariame
       });
       assert.equal(resp1.status, 200);
       const body1: any = await resp1.json();
-      assert.equal(body1.searchMeta?.usedModel, 'gemini-3-flash-preview');
+      assert.equal(body1.searchMeta?.usedModel, 'gemini-2.5-flash');
       assert.equal(body1.searchMeta?.failoverUsed, true);
       assert.equal(isGeminiModelInCooldown('gemini-3.7-flash'), true);
-      assert.deepEqual(calledModels.slice(0, 2), ['gemini-3.7-flash', 'gemini-3-flash-preview']);
+      assert.deepEqual(calledModels.slice(0, 2), ['gemini-3.7-flash', 'gemini-2.5-flash']);
 
       // Confirma que resolveActiveGeminiModel pula modelo ainda em cooldown caso configurado em outra chamada
       const resolvedDuringCooldown = await resolveActiveGeminiModel({
@@ -512,28 +513,24 @@ test('3. Fontes regionais institucionais na whitelist anti-SSRF + consultas foca
     config: DEFAULT_EVENT_SEARCH_CONFIG,
     referenceDate: refDate,
   });
-  assert.equal(cityQueries.length, 5);
+  assert.equal(cityQueries.length, 6);
   assert.ok(
     cityQueries.some(
       (q) =>
-        q.includes('"Rio Verde - GO"') &&
-        q.includes('site:gov.br') &&
-        q.includes('site:diariomunicipal.com.br') &&
-        q.includes('prefeitura') &&
+        q.includes('"Rio Verde" GO') &&
+        q.includes('site:go.gov.br') &&
         q.includes('"festa municipal"')
     ),
-    'Deve gerar consulta para portais de prefeituras e diários oficiais combinada com modalidades'
+    'Deve gerar consulta para portais oficiais estaduais/municipais combinada com modalidades'
   );
   assert.ok(
     cityQueries.some(
       (q) =>
-        q.includes('"Rio Verde - GO"') &&
-        q.includes('"sindicato rural"') &&
-        q.includes('site:cnabrasil.org.br') &&
+        q.includes('"Rio Verde" GO') &&
         q.includes('site:sistemafaeg.org.br') &&
         q.includes('expoagro')
     ),
-    'Deve gerar consulta para sindicatos rurais e federação estadual (GO) combinada com modalidades rurais'
+    'Deve gerar consulta para federação rural estadual (GO) combinada com modalidades rurais'
   );
 
   const radarQueries = buildFreeWebSearchQueries({
@@ -543,14 +540,8 @@ test('3. Fontes regionais institucionais na whitelist anti-SSRF + consultas foca
     referenceDate: refDate,
   });
   assert.ok(
-    radarQueries.some(
-      (q) =>
-        q.includes('"Mato Grosso"') &&
-        q.includes('site:mt.gov.br') &&
-        q.includes('site:sistemafamato.org.br') ||
-        (radarQueries[3].includes('site:mt.gov.br') &&
-          radarQueries[4].includes('site:sistemafamato.org.br'))
-    ),
+    radarQueries.some((q) => q.includes('"Mato Grosso"') && q.includes('site:mt.gov.br')) &&
+      radarQueries.some((q) => q.includes('"Mato Grosso"') && q.includes('site:sistemafamato.org.br')),
     'Radar MT deve combinar região com fontes oficiais de MT (mt.gov.br e sistemafamato.org.br)'
   );
 });
@@ -650,11 +641,11 @@ test('4. Parser XML aplica deduplicação rigorosa e validação estrita de data
       config: DEFAULT_EVENT_SEARCH_CONFIG,
       referenceDate: refDate,
     });
-    assert.equal(out.items.length, 3);
+    assert.equal(out.items.length, 4);
     assert.ok(out.items.some((i) => i.sourceCategory === 'MUNICIPAL_PORTAL'));
     assert.ok(out.items.some((i) => i.sourceCategory === 'RURAL_SYNDICATE'));
     assert.ok(out.items.some((i) => i.sourceCategory === 'OFFICIAL_GAZETTE'));
-    assert.ok(out.queries.length === 5);
+    assert.ok(out.queries.length === 6);
   } finally {
     setFreeWebSearchFetcherForTests(null);
   }

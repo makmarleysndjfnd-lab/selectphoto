@@ -23,6 +23,7 @@ import {
 export { DEFAULT_GEMINI_SEARCH_MODEL };
 export const DEFAULT_STEP1_TIMEOUT_MS = 55000;
 export const DEFAULT_STEP2_TIMEOUT_MS = 35000;
+export const DEFAULT_HYBRID_STEP2_TIMEOUT_MS = 18000;
 
 export type VerificationStatus = 'VERIFIED_SOURCE' | 'UNVERIFIED_ESTIMATE';
 export type ConfidenceLevel = 'HIGH' | 'MEDIUM' | 'LOW';
@@ -1575,15 +1576,15 @@ function buildHybridFreeWebExtractionPrompt(params: {
     : '';
 
   return `Você é um extrator estruturado de inteligência comercial para fotografia de eventos no Brasil.
-Analise os clippings web REAIS coletados abaixo (Google News BR / Bing News BR) e converta APENAS eventos concretos e identificáveis em JSON estrito conforme o schema fornecido.
+Analise os clippings web REAIS coletados abaixo (Google News BR / Bing News BR / Portais Regionais) e extraia TODOS os eventos concretos, confirmados ou com programação/calendário divulgado dentro da janela solicitada em JSON estrito conforme o schema fornecido.
 ${profileSection}
 REGRAS OBRIGATÓRIAS:
 1. ${targetDesc}
-2. Data de hoje (Brasília -03:00): ${params.referenceDateBrt}. Janela permitida: ${params.referenceDateBrt} até ${params.windowEndDateBrt} (próximos ${params.cfg.horizonDays} dias).
-3. NÃO invente eventos fora das notícias fornecidas nem invente URLs.
+2. Data de hoje (Brasília -03:00): ${params.referenceDateBrt}. Janela permitida: ${params.referenceDateBrt} até ${params.windowEndDateBrt} (próximos ${params.cfg.horizonDays} dias). Aproveite TODO o conjunto de clippings para cobrir todos os meses e anos dessa janela sem restringir apenas às notícias mais recentes.
+3. NÃO invente eventos fora das notícias/agendas fornecidas nem invente URLs.
 4. Para sourceIndex e sourceUrl: associe EXCLUSIVAMENTE o índice [N] e URL correspondente em VERIFIED_WEB_SOURCES. Se não houver correspondência, use sourceIndex: null e sourceUrl: "".
-5. Use formato YYYY-MM-DD para startDate e endDate. Só inclua eventos cuja data final (endDate) seja >= ${params.referenceDateBrt} e dentro da janela.
-6. Em eventos reais de 1 dia com porte relevante ou múltiplos dias, estime público e preencha location, category, entryType e ticketPrice em português objetivo (sem "N/A").
+5. Use formato YYYY-MM-DD para startDate e endDate. Só inclua eventos cuja data final (endDate) seja >= ${params.referenceDateBrt} e dentro da janela. Se um calendário/agenda citar mês/ano futuro confirmado sem dia exato no título, use o intervalo mais fiel citado no clipping sem inventar fonte.
+6. Extraia todos os eventos distintos de interesse comercial (exposições, rodeios, feiras, festivais, shows, festas municipais, aniversários da cidade, circos, parques), estime público e preencha location, category, entryType e ticketPrice em português objetivo (sem "N/A").
 
 VERIFIED_WEB_SOURCES:
 ${sourcesBlock}
@@ -1640,8 +1641,9 @@ export async function runHybridCityEventSearch(params: {
   const referenceDate = params.referenceDate || new Date();
   const referenceDateBrt = formatDateBrt(referenceDate);
   const windowEndDateBrt = addDaysToDateIso(referenceDateBrt, params.config.horizonDays);
-  const step2TimeoutMs = params.step2TimeoutMs ?? DEFAULT_STEP2_TIMEOUT_MS;
+  const step2TimeoutMs = params.step2TimeoutMs ?? DEFAULT_HYBRID_STEP2_TIMEOUT_MS;
   const complementBudgetMs = params.complementBudgetMs ?? 38000;
+  const maxRssItems = Math.min(80, Math.max(45, Math.round((params.config.horizonDays || 90) / 5)));
 
   // 1. Coleta gratuita em RSS BR (Google News BR + Bing News BR)
   const webResult = await searchEventsWebFree({
@@ -1649,6 +1651,7 @@ export async function runHybridCityEventSearch(params: {
     city: params.city,
     config: params.config,
     referenceDate,
+    maxItems: maxRssItems,
   });
 
   if (webResult.items.length > 0) {
@@ -1831,14 +1834,16 @@ export async function runHybridStateRadarSearch(params: {
   const referenceDate = params.referenceDate || new Date();
   const referenceDateBrt = formatDateBrt(referenceDate);
   const windowEndDateBrt = addDaysToDateIso(referenceDateBrt, params.config.horizonDays);
-  const step2TimeoutMs = params.step2TimeoutMs ?? DEFAULT_STEP2_TIMEOUT_MS;
+  const step2TimeoutMs = params.step2TimeoutMs ?? DEFAULT_HYBRID_STEP2_TIMEOUT_MS;
   const complementBudgetMs = params.complementBudgetMs ?? 38000;
+  const maxRssItems = Math.min(80, Math.max(45, Math.round((params.config.horizonDays || 90) / 5)));
 
   const webResult = await searchEventsWebFree({
     mode: 'STATE_RADAR',
     stateUF: params.stateUF,
     config: params.config,
     referenceDate,
+    maxItems: maxRssItems,
   });
 
   if (webResult.items.length > 0) {

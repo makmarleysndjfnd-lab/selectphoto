@@ -3,15 +3,13 @@ import { prisma } from './prisma';
 import { decryptSecret, validateExternalUrl } from './vaultService';
 import { isExternalServicesDisabled } from '../utils/externalServices';
 
-export const DEFAULT_GEMINI_SEARCH_MODEL = 'gemini-3-flash-preview';
+export const DEFAULT_GEMINI_SEARCH_MODEL = 'gemini-2.5-flash';
 
 export const GEMINI_FALLBACK_CANDIDATES = [
-  'gemini-3-flash-preview',
   'gemini-2.5-flash',
-  'gemini-3.5-flash-lite',
   'gemini-2.5-flash-lite',
-  'gemini-3.0-flash',
   'gemini-2.0-flash',
+  'gemini-2.0-flash-lite',
 ];
 
 export const GEMINI_MODEL_COOLDOWN_MS = 180_000;
@@ -244,27 +242,28 @@ export function getModelPriorityScore(modelId: string): number {
     return lower.includes('flash') ? 2350 : 2250;
   }
 
-  // Topo absoluto: modelos Flash mais rápidos e estáveis
-  if (/^gemini-3-flash-preview$/i.test(lower)) return 10000;
-  if (/^gemini-3(?:\.0)?-flash$/i.test(lower)) return 9800;
-  if (/^gemini-2\.5-flash$/i.test(lower)) return 9500;
-  if (/^gemini-2\.5-flash(?!.*lite)/i.test(lower)) return 9200;
+  // Topo absoluto: modelos GA estáveis de baixa latência (2.5-flash -> 2.5-flash-lite -> 2.0-flash)
+  if (/^gemini-2\.5-flash$/i.test(lower)) return 10000;
+  if (/^gemini-2\.5-flash(?!.*(?:lite|preview))/i.test(lower)) return 9700;
+  if (/^gemini-2\.5-flash-lite(?!.*preview)/i.test(lower)) return 9400;
+  if (/^gemini-2\.0-flash$/i.test(lower)) return 9000;
+  if (/^gemini-2\.0-flash(?!.*(?:lite|preview))/i.test(lower)) return 8900;
+  if (/^gemini-2\.0-flash-lite(?!.*preview)/i.test(lower)) return 8700;
+  if (/^gemini-flash-latest$/i.test(lower)) return 8400;
+  if (/^gemini-flash-lite-latest$/i.test(lower)) return 8200;
+  if (lower.startsWith('gemini-') && lower.includes('flash-lite') && !lower.includes('preview') && !/^gemini-3/i.test(lower)) {
+    return 7800;
+  }
 
-  // Variantes Flash-Lite no pelotão de frente (baixa latência e alta disponibilidade)
-  if (/^gemini-3\.5-flash-lite/i.test(lower)) return 8850;
-  if (/^gemini-3(?:\.\d+)?-flash-lite(?!.*preview)/i.test(lower)) return 8750;
-  if (/^gemini-3(?:\.\d+)?-flash-lite/i.test(lower)) return 8700;
-  if (/^gemini-2\.5-flash-lite/i.test(lower)) return 8600;
-  if (/^gemini-flash-lite-latest$/i.test(lower)) return 8400;
-  if (/^gemini-2\.0-flash-lite/i.test(lower)) return 8200;
-  if (lower.startsWith('gemini-') && lower.includes('flash-lite')) return 8000;
-
-  // Outras variantes Flash rápidas (3.5/3.6/2.0/latest) antes de Pro e 3.7/3.8
-  if (/^gemini-3\.5-flash/i.test(lower)) return 7650;
-  if (/^gemini-3\.6-flash/i.test(lower)) return 7550;
-  if (/^gemini-flash-latest$/i.test(lower)) return 7400;
-  if (/^gemini-2\.0-flash/i.test(lower)) return 7100;
-  if (/^gemini-3.*flash/i.test(lower)) return 6800;
+  // Modelos preview / experimentais ficam abaixo dos modelos GA estáveis
+  if (/^gemini-3(?:\.0)?-flash(?!.*preview)/i.test(lower)) return 7200;
+  if (/^gemini-3-flash-preview$/i.test(lower)) return 6800;
+  if (/^gemini-3\.5-flash-lite/i.test(lower)) return 6600;
+  if (/^gemini-3(?:\.\d+)?-flash-lite/i.test(lower)) return 6500;
+  if (/^gemini-3\.5-flash/i.test(lower)) return 6400;
+  if (/^gemini-3\.6-flash/i.test(lower)) return 6300;
+  if (/^gemini-3.*flash/i.test(lower)) return 6100;
+  if (lower.startsWith('gemini-') && lower.includes('flash-lite')) return 6050;
   if (lower.startsWith('gemini-') && lower.includes('flash')) return 6000;
 
   // Modelos Pro como fallback secundário antes das variantes 3.7/3.8 instáveis
@@ -686,7 +685,7 @@ export function isGeminiFailoverableError(err: any): {
 } {
   const status = extractGeminiHttpStatus(err);
   const rawStatus = String(err?.statusText || err?.error?.status || '').toUpperCase();
-  const msg = String(err?.message || '');
+  const msg = String(err?.message || err?.error?.message || '');
 
   if (
     status === 429 ||
@@ -701,7 +700,8 @@ export function isGeminiFailoverableError(err: any): {
     status === 502 ||
     status === 504 ||
     rawStatus === 'UNAVAILABLE' ||
-    /UNAVAILABLE|high demand|overloaded|service unavailable/i.test(msg)
+    rawStatus === 'OVERLOADED' ||
+    /UNAVAILABLE|OVERLOADED|high demand|overloaded|service unavailable|bad gateway|gateway timeout/i.test(msg)
   ) {
     return {
       failover: true,
@@ -717,7 +717,7 @@ export function isGeminiFailoverableError(err: any): {
   if (
     err?.name === 'AbortError' ||
     err?.name === 'TimeoutError' ||
-    /timeout|timed out|ETIMEDOUT|ECONNRESET|AbortError/i.test(msg)
+    /timeout|timed out|ETIMEDOUT|ECONNRESET|AbortError|AI_TIMEOUT/i.test(msg)
   ) {
     return { failover: true, reason: 'TIMEOUT', httpStatus: status || 504 };
   }
@@ -955,6 +955,11 @@ export async function executeGeminiPlanWithFailover<T>(params: {
         success: true,
         httpStatus: 200,
       });
+      if (i > 0 || step.planRole !== 'PRIMARY') {
+        console.info(
+          `[GEMINI_EXEC] resolved=200 model=${step.model} role=${step.planRole} key=${step.keySource} attempts=${attempts.length} failoverReason=${firstFailReason || 'NONE'} attempted=${JSON.stringify(attempts)}`
+        );
+      }
       return {
         result,
         usedStep: step,
@@ -972,16 +977,20 @@ export async function executeGeminiPlanWithFailover<T>(params: {
       if (!firstFailReason && failInfo.reason) {
         firstFailReason = `${failInfo.reason} (${step.model})`;
       }
+      const errorReason = failInfo.reason || String(err?.message || 'ERROR').slice(0, 140);
       attempts.push({
         planRole: step.planRole,
         keySource: step.keySource,
         model: step.model,
         success: false,
         httpStatus: failInfo.httpStatus,
-        errorReason: failInfo.reason || String(err?.message || 'ERROR').slice(0, 140),
+        errorReason,
       });
 
       const hasNext = i < plan.length - 1;
+      console.warn(
+        `[GEMINI_FAILOVER] step=${i + 1}/${plan.length} role=${step.planRole} key=${step.keySource} model=${step.model} httpStatus=${failInfo.httpStatus ?? 'N/A'} reason=${errorReason} willRetry=${Boolean(failInfo.failover && hasNext)}`
+      );
       if (!failInfo.failover || !hasNext) {
         break;
       }
@@ -994,6 +1003,10 @@ export async function executeGeminiPlanWithFailover<T>(params: {
       }
     }
   }
+
+  console.error(
+    `[GEMINI_FAILOVER_EXHAUSTED] attempts=${attempts.length} attemptedModels=${JSON.stringify(attemptedModels)} summary=${JSON.stringify(attempts)}`
+  );
 
   const finalErr: any =
     lastError instanceof Error ? lastError : new Error(String(lastError || 'Falha Gemini'));
