@@ -902,7 +902,7 @@ router.post('/search', authenticateToken, async (req: AuthRequest, res: Response
       providerResponded = true;
 
       console.info(
-        `[EVENTS_SEARCH] city="${sanitizedCity}" horizonDays=${searchConfig.horizonDays} events=${pipelineOut.events?.length ?? 0} model=${pipelineOut.searchMeta?.usedModel} plan=${pipelineOut.searchMeta?.usedPlan} failoverUsed=${pipelineOut.searchMeta?.failoverUsed} attempts=${pipelineOut.searchMeta?.attemptsCount ?? 1}`
+        `[EVENTS_SEARCH] city="${sanitizedCity}" horizonDays=${searchConfig.horizonDays} events=${pipelineOut.events?.length ?? 0} model=${pipelineOut.searchMeta?.usedModel} plan=${pipelineOut.searchMeta?.usedPlan} failoverUsed=${pipelineOut.searchMeta?.failoverUsed} attempts=${pipelineOut.searchMeta?.attemptsCount ?? 1} funnel=${JSON.stringify(pipelineOut.searchMeta?.funnelMetrics || null)}`
       );
 
       if (companyId) {
@@ -1520,7 +1520,7 @@ router.get('/state-radar', authenticateToken, async (req: AuthRequest, res: Resp
       providerResponded = true;
 
       console.info(
-        `[STATE_RADAR] state="${stateUF}" horizonDays=${searchConfig.horizonDays} events=${radarOut.events?.length ?? 0} model=${radarOut.searchMeta?.usedModel} plan=${radarOut.searchMeta?.usedPlan} failoverUsed=${radarOut.searchMeta?.failoverUsed} attempts=${radarOut.searchMeta?.attemptsCount ?? 1}`
+        `[STATE_RADAR] state="${stateUF}" horizonDays=${searchConfig.horizonDays} events=${radarOut.events?.length ?? 0} model=${radarOut.searchMeta?.usedModel} plan=${radarOut.searchMeta?.usedPlan} failoverUsed=${radarOut.searchMeta?.failoverUsed} attempts=${radarOut.searchMeta?.attemptsCount ?? 1} funnel=${JSON.stringify(radarOut.searchMeta?.funnelMetrics || null)}`
       );
 
       if (companyId) {
@@ -2004,6 +2004,59 @@ router.put('/:id/prospect', authenticateToken, async (req: AuthRequest, res: Res
     res.json(updated);
   } catch (error) {
     res.status(500).json({ error: 'Erro ao atualizar prospecto' });
+  }
+});
+
+// DELETE /api/events/:id
+// Exclui evento comercial / prospecto da empresa com desvinculação segura de custos em transação
+router.delete('/:id', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const eventId = String(req.params.id || '').trim();
+    if (!eventId) {
+      res.status(400).json({ error: 'ID do evento é obrigatório.' });
+      return;
+    }
+
+    const existing = await prisma.commercialEvent.findUnique({
+      where: { id: eventId },
+      select: { id: true, companyId: true, name: true },
+    });
+
+    if (!existing) {
+      res.status(404).json({ error: 'Evento não encontrado.' });
+      return;
+    }
+
+    const userRole = String(req.user?.role || '').toUpperCase();
+    const userCompanyId = req.user?.companyId || null;
+
+    if (userRole !== 'SUPER_ADMIN') {
+      if (!userCompanyId || existing.companyId !== userCompanyId) {
+        res.status(403).json({
+          error: 'Acesso negado para excluir evento de outra empresa.',
+        });
+        return;
+      }
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.cost.updateMany({
+        where: { eventId },
+        data: { eventId: null },
+      });
+      await tx.commercialEvent.delete({
+        where: { id: eventId },
+      });
+    });
+
+    res.status(200).json({
+      success: true,
+      message: 'Evento excluído com sucesso.',
+      deletedId: eventId,
+    });
+  } catch (error: any) {
+    console.error('Erro ao excluir evento/prospecto:', error);
+    res.status(500).json({ error: error?.message || 'Erro ao excluir evento.' });
   }
 });
 

@@ -136,6 +136,7 @@ export interface FreeWebSearchOutput {
   feedsFailed: number;
   feedErrors: string[];
   usedMockFixture: boolean;
+  rawItemsCollected: number;
 }
 
 export interface ParseRssOptions {
@@ -638,6 +639,36 @@ const STATE_NAMES_PT: Record<string, string> = {
   TO: 'Tocantins',
 };
 
+export const STATE_HUB_CITIES_BY_UF: Record<string, readonly string[]> = {
+  AC: ['Rio Branco', 'Cruzeiro do Sul'],
+  AL: ['Maceió', 'Arapiraca'],
+  AM: ['Manaus', 'Parintins'],
+  AP: ['Macapá', 'Santana'],
+  BA: ['Salvador', 'Feira de Santana', 'Vitória da Conquista', 'Luís Eduardo Magalhães'],
+  CE: ['Fortaleza', 'Juazeiro do Norte', 'Sobral'],
+  DF: ['Brasília', 'Taguatinga'],
+  ES: ['Vitória', 'Vila Velha', 'Linhares'],
+  GO: ['Goiânia', 'Anápolis', 'Rio Verde', 'Aparecida de Goiânia'],
+  MA: ['São Luís', 'Imperatriz'],
+  MG: ['Belo Horizonte', 'Uberlândia', 'Uberaba', 'Montes Claros'],
+  MS: ['Campo Grande', 'Dourados', 'Três Lagoas'],
+  MT: ['Cuiabá', 'Sinop', 'Rondonópolis', 'Sorriso'],
+  PA: ['Belém', 'Santarém', 'Marabá'],
+  PB: ['João Pessoa', 'Campina Grande'],
+  PE: ['Recife', 'Caruaru', 'Petrolina'],
+  PI: ['Teresina', 'Parnaíba'],
+  PR: ['Curitiba', 'Londrina', 'Maringá', 'Cascavel'],
+  RJ: ['Rio de Janeiro', 'Niterói', 'Campos dos Goytacazes'],
+  RN: ['Natal', 'Mossoró'],
+  RO: ['Porto Velho', 'Ji-Paraná', 'Ariquemes'],
+  RR: ['Boa Vista', 'Rorainópolis'],
+  RS: ['Porto Alegre', 'Caxias do Sul', 'Passo Fundo'],
+  SC: ['Florianópolis', 'Joinville', 'Chapecó', 'Blumenau'],
+  SE: ['Aracaju', 'Itabaiana'],
+  SP: ['São Paulo', 'Campinas', 'Ribeirão Preto', 'Barretos', 'Sorocaba'],
+  TO: ['Palmas', 'Araguaína', 'Gurupi'],
+};
+
 const REGIONAL_SOURCE_HINTS_BY_UF: Record<
   string,
   { govSuffix: string; ruralDomain: string }
@@ -652,6 +683,7 @@ const REGIONAL_SOURCE_HINTS_BY_UF: Record<
   RS: { govSuffix: 'rs.gov.br', ruralDomain: 'farsul.org.br' },
   BA: { govSuffix: 'ba.gov.br', ruralDomain: 'cnabrasil.org.br' },
   TO: { govSuffix: 'to.gov.br', ruralDomain: 'faet.org.br' },
+  RR: { govSuffix: 'rr.gov.br', ruralDomain: 'cnabrasil.org.br' },
 };
 
 function inferStateUf(city?: string, stateUF?: string): string {
@@ -694,39 +726,22 @@ export function buildFreeWebSearchQueries(params: {
 
   const cleanCity = String(city || '').replace(/"/g, '').trim();
   const resolvedUf = inferStateUf(cleanCity, stateUF);
+  const stateName = STATE_NAMES_PT[resolvedUf] || resolvedUf;
   const cityNameOnly = cleanCity.replace(/\s*[-/,]\s*[A-Za-z]{2}$/, '').trim() || cleanCity;
+  const hubCities = resolvedUf ? (STATE_HUB_CITIES_BY_UF[resolvedUf] || []) : [];
 
   const targetTerm =
     mode === 'CITY'
       ? resolvedUf
         ? `"${cityNameOnly}" ${resolvedUf}`
         : `"${cityNameOnly}"`
-      : `"${STATE_NAMES_PT[resolvedUf] || resolvedUf}"`;
+      : resolvedUf
+        ? `("${stateName}" OR ${resolvedUf})`
+        : `"${stateName}"`;
 
   const enabledTypes = Array.isArray(config.eventTypes)
     ? config.eventTypes.filter((t) => t.enabled !== false).map((t) => t.name.trim())
     : [];
-
-  // Consultas amplas de alta cobertura (sem operador site: restritivo)
-  const q1 = `${targetTerm} (rodeio OR "exposição agropecuária" OR cavalgada OR expoagro) (${yearClause})`;
-  const q2 = `${targetTerm} (feira OR "festa municipal" OR "aniversário da cidade" OR festival OR show) (${yearClause})`;
-
-  const extraTerms: string[] = [
-    'calendário',
-    'programação',
-    '"agenda de eventos"',
-    'circo',
-    '"parque de diversões"',
-  ];
-  for (const tRaw of enabledTypes) {
-    const tLower = tRaw.toLowerCase();
-    if (tLower.includes('circo') || tLower.includes('parque') || tLower.includes('show')) continue;
-    const clean = tLower.replace(/[^a-z0-9çãéíóúâêôà\s]/gi, '').trim();
-    if (clean && !extraTerms.includes(`"${clean}"`) && extraTerms.length < 7) {
-      extraTerms.push(`"${clean}"`);
-    }
-  }
-  const q3 = `${targetTerm} (${extraTerms.join(' OR ')}) (${yearClause})`;
 
   const nextYearTerms = Array.from(
     new Set([
@@ -742,24 +757,86 @@ export function buildFreeWebSearchQueries(params: {
         .map((t) => `"${t.toLowerCase().replace(/"/g, '').trim()}"`),
     ])
   );
+
+  const regionalHint = resolvedUf ? REGIONAL_SOURCE_HINTS_BY_UF[resolvedUf] : undefined;
+  const govSiteOp = regionalHint ? `site:${regionalHint.govSuffix}` : 'site:gov.br';
+  const ruralSiteOp =
+    regionalHint && regionalHint.ruralDomain !== 'cnabrasil.org.br'
+      ? `site:${regionalHint.ruralDomain}`
+      : 'site:cnabrasil.org.br';
+
+  if (mode === 'STATE_RADAR') {
+    const hubClause =
+      hubCities.length > 0
+        ? `(${hubCities.map((c) => `"${c}"`).join(' OR ')})`
+        : targetTerm;
+
+    const qStateAgro = `${targetTerm} (rodeio OR "exposição agropecuária" OR cavalgada OR expoagro) (${yearClause})`;
+    const qHubAgenda = `${hubClause} (exposição OR rodeio OR feira OR festival OR show OR "festa municipal") (${yearClause})`;
+    const qStateCalendar = `${targetTerm} (calendário OR programação OR "agenda de eventos" OR formatura OR congresso OR circo OR "parque de diversões") (${yearClause})`;
+    const qHubCalendar = `${hubClause} (calendário OR programação OR "agenda de eventos" OR formatura OR congresso) (${yearClause})`;
+    const qStateTicketing = `("${stateName}" OR ${hubClause}) (Sympla OR "Bilheteria Digital" OR "Guichê Web" OR BaladaAPP OR Eventim OR Ingresse) (${yearClause})`;
+    const qStateNextYear =
+      targetYears.length > 1
+        ? `("${stateName}" OR ${hubClause}) (${nextYearTerms.join(' OR ')}) ${targetYears[targetYears.length - 1]}`
+        : null;
+    const qGov = `${targetTerm} ${govSiteOp} (calendário OR programação OR "festa municipal" OR exposição OR feira) (${yearClause})`;
+    const qRural = `${targetTerm} ${ruralSiteOp} (expoagro OR "exposição agropecuária" OR rodeio OR cavalgada OR feira) (${yearClause})`;
+
+    return [
+      qStateAgro,
+      qHubAgenda,
+      qStateCalendar,
+      qHubCalendar,
+      qStateTicketing,
+      ...(qStateNextYear ? [qStateNextYear] : []),
+      qGov,
+      qRural,
+    ];
+  }
+
+  // Consultas amplas de alta cobertura para cidade (sem operador site: restritivo)
+  const q1 = `${targetTerm} (rodeio OR "exposição agropecuária" OR cavalgada OR expoagro) (${yearClause})`;
+  const q2 = `${targetTerm} (feira OR "festa municipal" OR "aniversário da cidade" OR festival OR show) (${yearClause})`;
+
+  const extraTerms: string[] = [
+    'calendário',
+    'programação',
+    '"agenda de eventos"',
+    'formatura',
+    'congresso',
+    'circo',
+    '"parque de diversões"',
+  ];
+  for (const tRaw of enabledTypes) {
+    const tLower = tRaw.toLowerCase();
+    if (tLower.includes('circo') || tLower.includes('parque') || tLower.includes('show')) continue;
+    const clean = tLower.replace(/[^a-z0-9çãéíóúâêôà\s]/gi, '').trim();
+    if (clean && !extraTerms.includes(`"${clean}"`) && extraTerms.length < 9) {
+      extraTerms.push(`"${clean}"`);
+    }
+  }
+  const q3 = `${targetTerm} (${extraTerms.join(' OR ')}) (${yearClause})`;
+  const qTicketing = `${targetTerm} (Sympla OR "Bilheteria Digital" OR "Guichê Web" OR BaladaAPP OR Eventim OR Ingresse) (${yearClause})`;
+
   const qNextYear =
     targetYears.length > 1
       ? `${targetTerm} (${nextYearTerms.join(' OR ')}) ${targetYears[targetYears.length - 1]}`
       : null;
 
-  const regionalHint = resolvedUf ? REGIONAL_SOURCE_HINTS_BY_UF[resolvedUf] : undefined;
-
   // Consultas institucionais separadas das amplas, com no máximo 1 operador site: por query
-  const govSiteOp = regionalHint ? `site:${regionalHint.govSuffix}` : 'site:gov.br';
   const qGov = `${targetTerm} ${govSiteOp} (calendário OR programação OR "festa municipal" OR exposição OR feira) (${yearClause})`;
-
-  const ruralSiteOp =
-    regionalHint && regionalHint.ruralDomain !== 'cnabrasil.org.br'
-      ? `site:${regionalHint.ruralDomain}`
-      : 'site:cnabrasil.org.br';
   const qRural = `${targetTerm} ${ruralSiteOp} (expoagro OR "exposição agropecuária" OR rodeio OR cavalgada OR feira) (${yearClause})`;
 
-  return [q1, q2, q3, ...(qNextYear ? [qNextYear] : []), qGov, qRural];
+  return [
+    q1,
+    q2,
+    q3,
+    qTicketing,
+    ...(qNextYear ? [qNextYear] : []),
+    qGov,
+    qRural,
+  ];
 }
 
 async function fetchRssXmlWithSsrfGuard(params: {
@@ -810,7 +887,7 @@ export async function searchEventsWebFree(params: {
     config,
     referenceDate = new Date(),
     timeoutMs = DEFAULT_RSS_TIMEOUT_MS,
-    maxItems = 60,
+    maxItems = 75,
   } = params;
 
   const effectiveMaxFutureDays = Math.max(
@@ -860,6 +937,7 @@ export async function searchEventsWebFree(params: {
       feedsFailed: 0,
       feedErrors: [],
       usedMockFixture: true,
+      rawItemsCollected: 2,
     };
   }
 
@@ -902,6 +980,7 @@ export async function searchEventsWebFree(params: {
 
   let feedsSucceeded = 0;
   let feedsFailed = 0;
+  let rawItemsCollected = 0;
   const feedErrors: string[] = [];
   const perTaskItems: FreeWebNewsItem[][] = [];
 
@@ -909,6 +988,7 @@ export async function searchEventsWebFree(params: {
     const res = results[i];
     if (res.status === 'fulfilled') {
       feedsSucceeded++;
+      rawItemsCollected += res.value.length;
       if (res.value.length > 0) {
         perTaskItems.push(res.value);
       }
@@ -950,5 +1030,6 @@ export async function searchEventsWebFree(params: {
     feedsFailed,
     feedErrors,
     usedMockFixture: false,
+    rawItemsCollected,
   };
 }

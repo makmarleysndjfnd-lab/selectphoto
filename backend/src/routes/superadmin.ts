@@ -5,6 +5,7 @@ import { prisma } from '../services/prisma';
 import { authenticateToken, requireSuperAdmin, AuthRequest } from '../middleware/authMiddleware';
 import { claimSupportSessionToken } from '../services/supportCentralService';
 import { recordOperationalAuditEvent } from '../services/operationalAuditService';
+import { deleteCompanyAsSuperAdmin } from '../services/companyPurgeService';
 import {
   formatTailMask,
   listCompanyGeminiModels,
@@ -536,6 +537,36 @@ router.put('/companies/:id/toggle', authenticateToken, requireSuperAdmin, async 
     res.status(500).json({ error: 'Internal server error' });
   }
 });
+
+// Exclusão definitiva e atômica de empresa pelo SuperAdmin (com trava para própria empresa e auditoria)
+router.delete(
+  '/companies/:id',
+  authenticateToken,
+  requireSuperAdmin,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const result = await deleteCompanyAsSuperAdmin({
+        companyId: String(req.params.id || ''),
+        actorUserId: req.user!.id,
+        actorCompanyId: req.user?.companyId ?? null,
+        actorName: req.user!.name || 'SuperAdmin',
+        ipAddress: req.ip || null,
+      });
+      res.status(200).json(result);
+    } catch (error: any) {
+      if (sendVaultUnavailableIfApplicable(res, error)) return;
+      if (error?.status) {
+        res.status(error.status).json({
+          error: error.message || error.error,
+          code: error.error || 'COMPANY_DELETE_BLOCKED',
+        });
+        return;
+      }
+      console.error('Error deleting company in SuperAdmin:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  }
+);
 
 // ============================================================================
 // APIs EXCLUSIVAS POR EMPRESA (ASAAS/SERASA E GEMINI) + TESTAR CONEXÃO REAL

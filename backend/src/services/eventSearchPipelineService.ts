@@ -82,6 +82,12 @@ export interface SearchMetaInfo {
   failoverUsed?: boolean;
   failoverReason?: string | null;
   attemptsCount?: number;
+  funnelMetrics?: {
+    rawItemsCollected: number;
+    sentToGemini: number;
+    extractedByGemini: number;
+    afterPostFilters: number;
+  };
 }
 
 export interface CanonicalEventItem {
@@ -422,11 +428,40 @@ function combineStepUsage(step1: StepTokenUsage, step2: StepTokenUsage): Combine
   };
 }
 
+const PIPELINE_TRACKING_QUERY_PARAMS = new Set([
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_term',
+  'utm_content',
+  'utm_id',
+  'fbclid',
+  'gclid',
+  'yclid',
+  'mc_cid',
+  'mc_eid',
+  'ocid',
+  'oc',
+  'cmpid',
+  'ref',
+  'ref_src',
+]);
+
 function normalizeUrlForCompare(raw: unknown): string {
   const str = String(raw || '').trim();
   if (!/^https?:\/\//i.test(str)) return '';
   try {
-    const u = new URL(str);
+    let u = new URL(str);
+    const wrappedTarget =
+      u.searchParams.get('url') || u.searchParams.get('u') || u.searchParams.get('q');
+    if (
+      wrappedTarget &&
+      /^https?:\/\//i.test(wrappedTarget) &&
+      (u.hostname.includes('bing.com') || u.hostname.includes('google.'))
+    ) {
+      u = new URL(wrappedTarget);
+    }
+
     const host = u.hostname.toLowerCase().replace(/^www\./, '');
     if (
       host === 'exemplo.com' ||
@@ -438,7 +473,15 @@ function normalizeUrlForCompare(raw: unknown): string {
       return '';
     }
     const cleanPath = u.pathname.replace(/\/+$/, '');
-    return `${u.protocol.toLowerCase()}//${host}${cleanPath}${u.search}`;
+    const cleanParams = new URLSearchParams();
+    for (const key of Array.from(u.searchParams.keys()).sort()) {
+      if (PIPELINE_TRACKING_QUERY_PARAMS.has(key.toLowerCase())) continue;
+      for (const val of u.searchParams.getAll(key)) {
+        cleanParams.append(key, val);
+      }
+    }
+    const qs = cleanParams.toString();
+    return `${u.protocol.toLowerCase()}//${host}${cleanPath}${qs ? `?${qs}` : ''}`;
   } catch {
     return '';
   }
@@ -1568,7 +1611,7 @@ function buildHybridFreeWebExtractionPrompt(params: {
   const targetDesc =
     params.mode === 'CITY'
       ? `Município foco: "${params.city}". Extraia os eventos reais deste município (ou região imediata) e preencha cityInfo com dados demográficos/econômicos objetivos da cidade.`
-      : `Estado foco (UF): "${params.stateUF}". Extraia uma lista unificada em "events" com os eventos reais de destaque no estado "${params.stateUF}".`;
+      : `Estado foco (UF): "${params.stateUF}". Extraia uma lista unificada em "events" com TODOS os eventos reais da capital e das cidades do interior do estado "${params.stateUF}", preenchendo "city" no formato "Cidade - ${params.stateUF}" para cada evento.`;
 
   const profileInstructions = String(params.cfg.searchDescription || '').trim();
   const profileSection = profileInstructions
@@ -1576,7 +1619,7 @@ function buildHybridFreeWebExtractionPrompt(params: {
     : '';
 
   return `Você é um extrator estruturado de inteligência comercial para fotografia de eventos no Brasil.
-Analise os clippings web REAIS coletados abaixo (Google News BR / Bing News BR / Portais Regionais) e extraia TODOS os eventos concretos, confirmados ou com programação/calendário divulgado dentro da janela solicitada em JSON estrito conforme o schema fornecido.
+Analise os clippings web REAIS coletados abaixo (Google News BR / Bing News BR / Bilheterias / Portais Regionais) e extraia TODOS os eventos concretos, confirmados ou com programação/calendário divulgado dentro da janela solicitada em JSON estrito conforme o schema fornecido.
 ${profileSection}
 REGRAS OBRIGATÓRIAS:
 1. ${targetDesc}
@@ -1584,7 +1627,7 @@ REGRAS OBRIGATÓRIAS:
 3. NÃO invente eventos fora das notícias/agendas fornecidas nem invente URLs.
 4. Para sourceIndex e sourceUrl: associe EXCLUSIVAMENTE o índice [N] e URL correspondente em VERIFIED_WEB_SOURCES. Se não houver correspondência, use sourceIndex: null e sourceUrl: "".
 5. Use formato YYYY-MM-DD para startDate e endDate. Só inclua eventos cuja data final (endDate) seja >= ${params.referenceDateBrt} e dentro da janela. Se um calendário/agenda citar mês/ano futuro confirmado sem dia exato no título, use o intervalo mais fiel citado no clipping sem inventar fonte.
-6. Extraia todos os eventos distintos de interesse comercial (exposições, rodeios, feiras, festivais, shows, festas municipais, aniversários da cidade, circos, parques), estime público e preencha location, category, entryType e ticketPrice em português objetivo (sem "N/A").
+6. Extraia todos os eventos distintos de interesse comercial (exposições agropecuárias, rodeios, feiras, festivais, shows, formaturas, congressos, festas municipais, aniversários da cidade, circos, parques e eventos de bilheterias como Sympla, Bilheteria Digital, Guichê Web, BaladaAPP, Eventim, Ingresse), estime público e preencha location, category, entryType e ticketPrice em português objetivo (sem "N/A").
 
 VERIFIED_WEB_SOURCES:
 ${sourcesBlock}
@@ -1643,7 +1686,7 @@ export async function runHybridCityEventSearch(params: {
   const windowEndDateBrt = addDaysToDateIso(referenceDateBrt, params.config.horizonDays);
   const step2TimeoutMs = params.step2TimeoutMs ?? DEFAULT_HYBRID_STEP2_TIMEOUT_MS;
   const complementBudgetMs = params.complementBudgetMs ?? 38000;
-  const maxRssItems = Math.min(80, Math.max(45, Math.round((params.config.horizonDays || 90) / 5)));
+  const maxRssItems = Math.min(90, Math.max(50, Math.round((params.config.horizonDays || 90) / 4.5)));
 
   // 1. Coleta gratuita em RSS BR (Google News BR + Bing News BR)
   const webResult = await searchEventsWebFree({
@@ -1757,6 +1800,15 @@ export async function runHybridCityEventSearch(params: {
       }
 
       if (finalEvents.length >= 1 || Date.now() - startedAt >= complementBudgetMs) {
+        const funnelMetrics = {
+          rawItemsCollected: webResult.rawItemsCollected,
+          sentToGemini: webResult.items.length,
+          extractedByGemini: parsed.events.length,
+          afterPostFilters: finalEvents.length,
+        };
+        console.info(
+          `[HYBRID_FUNNEL] mode=CITY target="${params.city}" rawItemsCollected=${funnelMetrics.rawItemsCollected} sentToGemini=${funnelMetrics.sentToGemini} extractedByGemini=${funnelMetrics.extractedByGemini} afterPostFilters=${funnelMetrics.afterPostFilters} expired=${finalDiagnostics.filteredOutExpired} horizon=${finalDiagnostics.filteredOutHorizon} duration=${finalDiagnostics.filteredOutDuration} duplicates=${finalDiagnostics.filteredOutDuplicates}`
+        );
         const aiSourceLabel = `Web BR Gratuito (${webSources.length} fontes) + Gemini (${finalUsedModel})`;
         const cityInfo = normalizeCanonicalCityInfo(
           finalCityInfoRaw,
@@ -1789,6 +1841,7 @@ export async function runHybridCityEventSearch(params: {
             failoverUsed: finalFailoverUsed,
             failoverReason: finalFailoverReason,
             attemptsCount: finalAttemptsCount,
+            funnelMetrics,
           },
         };
       }
@@ -1836,7 +1889,7 @@ export async function runHybridStateRadarSearch(params: {
   const windowEndDateBrt = addDaysToDateIso(referenceDateBrt, params.config.horizonDays);
   const step2TimeoutMs = params.step2TimeoutMs ?? DEFAULT_HYBRID_STEP2_TIMEOUT_MS;
   const complementBudgetMs = params.complementBudgetMs ?? 38000;
-  const maxRssItems = Math.min(80, Math.max(45, Math.round((params.config.horizonDays || 90) / 5)));
+  const maxRssItems = Math.min(110, Math.max(60, Math.round((params.config.horizonDays || 90) / 3.5)));
 
   const webResult = await searchEventsWebFree({
     mode: 'STATE_RADAR',
@@ -1941,6 +1994,15 @@ export async function runHybridStateRadarSearch(params: {
       }
 
       if (finalEvents.length >= 1 || Date.now() - startedAt >= complementBudgetMs) {
+        const funnelMetrics = {
+          rawItemsCollected: webResult.rawItemsCollected,
+          sentToGemini: webResult.items.length,
+          extractedByGemini: parsed.events.length,
+          afterPostFilters: finalEvents.length,
+        };
+        console.info(
+          `[HYBRID_FUNNEL] mode=STATE_RADAR target="${params.stateUF}" rawItemsCollected=${funnelMetrics.rawItemsCollected} sentToGemini=${funnelMetrics.sentToGemini} extractedByGemini=${funnelMetrics.extractedByGemini} afterPostFilters=${funnelMetrics.afterPostFilters} expired=${finalDiagnostics.filteredOutExpired} horizon=${finalDiagnostics.filteredOutHorizon} duration=${finalDiagnostics.filteredOutDuration} duplicates=${finalDiagnostics.filteredOutDuplicates}`
+        );
         const fetchedAt = new Date().toISOString();
         return {
           state: params.stateUF,
@@ -1966,6 +2028,7 @@ export async function runHybridStateRadarSearch(params: {
             failoverUsed: finalFailoverUsed,
             failoverReason: finalFailoverReason,
             attemptsCount: finalAttemptsCount,
+            funnelMetrics,
           },
         };
       }

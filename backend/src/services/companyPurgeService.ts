@@ -110,12 +110,7 @@ export async function getTestDemoCleanupPreview(): Promise<TestDemoCleanupPrevie
   };
 }
 
-export async function purgeTestDemoCompany(params: {
-  companyId: string;
-  actorUserId: string;
-  actorName: string;
-  ipAddress?: string | null;
-}): Promise<{
+export interface CompanyPurgeResult {
   success: true;
   purgedCompany: {
     id: string;
@@ -128,10 +123,77 @@ export async function purgeTestDemoCompany(params: {
       creditAgreements: number;
     };
   };
-}> {
+}
+
+export async function purgeTestDemoCompany(params: {
+  companyId: string;
+  actorUserId: string;
+  actorName: string;
+  ipAddress?: string | null;
+}): Promise<CompanyPurgeResult> {
+  return executeCompanyPurgeInternal({
+    ...params,
+    requireTestDemoClassification: true,
+    auditAction: 'TEST_DEMO_COMPANY_PURGED',
+    auditReason: 'Exclusão definitiva de empresa classificada como TEST_DEMO pelo SuperAdmin',
+  });
+}
+
+export async function deleteCompanyAsSuperAdmin(params: {
+  companyId: string;
+  actorUserId: string;
+  actorCompanyId?: string | null;
+  actorName: string;
+  ipAddress?: string | null;
+}): Promise<
+  CompanyPurgeResult & {
+    message: string;
+    deletedCompany: CompanyPurgeResult['purgedCompany'];
+  }
+> {
+  const result = await executeCompanyPurgeInternal({
+    ...params,
+    requireTestDemoClassification: false,
+    auditAction: 'SUPERADMIN_COMPANY_DELETED',
+    auditReason: 'Exclusão definitiva de empresa realizada pelo SuperAdmin',
+  });
+  return {
+    ...result,
+    message: 'Empresa excluída com sucesso.',
+    deletedCompany: result.purgedCompany,
+  };
+}
+
+async function executeCompanyPurgeInternal(params: {
+  companyId: string;
+  actorUserId: string;
+  actorCompanyId?: string | null;
+  actorName: string;
+  ipAddress?: string | null;
+  requireTestDemoClassification: boolean;
+  auditAction: string;
+  auditReason: string;
+}): Promise<CompanyPurgeResult> {
   const companyId = String(params.companyId || '').trim();
   if (!companyId) {
     throw { status: 400, error: 'COMPANY_ID_REQUIRED', message: 'ID da empresa é obrigatório.' };
+  }
+
+  let effectiveActorCompanyId = params.actorCompanyId ?? null;
+  if (!effectiveActorCompanyId && params.actorUserId) {
+    const actor = await prisma.user.findUnique({
+      where: { id: params.actorUserId },
+      select: { companyId: true },
+    });
+    effectiveActorCompanyId = actor?.companyId ?? null;
+  }
+
+  if (effectiveActorCompanyId && effectiveActorCompanyId === companyId) {
+    throw {
+      status: 400,
+      error: 'CANNOT_DELETE_OWN_COMPANY',
+      message: 'Não é possível excluir a própria empresa vinculada ao SuperAdmin logado.',
+    };
   }
 
   if (companyId === PROJECT_COMPANY_ID) {
@@ -161,7 +223,7 @@ export async function purgeTestDemoCompany(params: {
   }
 
   const currentClassification = (company as any).classification || 'OPERATIONAL';
-  if (currentClassification !== 'TEST_DEMO') {
+  if (params.requireTestDemoClassification && currentClassification !== 'TEST_DEMO') {
     throw {
       status: 400,
       error: 'ONLY_TEST_DEMO_PURGE_ALLOWED',
@@ -654,6 +716,14 @@ export async function purgeTestDemoCompany(params: {
         await tx.userRecoveryEmail.deleteMany({
           where: { userId: { in: userIdsToDelete } },
         });
+        await tx.car.updateMany({
+          where: { currentUserId: { in: userIdsToDelete } },
+          data: { currentUserId: null },
+        });
+        await tx.user.updateMany({
+          where: { id: { in: userIdsToDelete } },
+          data: { teamId: null },
+        });
         await tx.user.deleteMany({
           where: { id: { in: userIdsToDelete } },
         });
@@ -667,7 +737,7 @@ export async function purgeTestDemoCompany(params: {
   await recordOperationalAuditEvent({
     companyId: null,
     category: 'GOVERNANCE',
-    action: 'TEST_DEMO_COMPANY_PURGED',
+    action: params.auditAction,
     entityType: 'COMPANY',
     entityReference: company.name,
     entityId: company.id,
@@ -680,7 +750,7 @@ export async function purgeTestDemoCompany(params: {
       counts: countsSnapshot,
     },
     newValues: { purged: true, purgedAt: new Date().toISOString() },
-    reason: 'Exclusão definitiva de empresa classificada como TEST_DEMO pelo SuperAdmin',
+    reason: params.auditReason,
     authorUserId: params.actorUserId,
     authorName: params.actorName,
     authorRole: 'SUPER_ADMIN',
