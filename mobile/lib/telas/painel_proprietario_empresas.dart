@@ -25,6 +25,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
   List<Map<String, dynamic>> _empresas = [];
   List<Map<String, dynamic>> _logsAuditoria = [];
   Map<String, dynamic>? _perfilProprietario;
+  String? _loggedCompanyId;
 
   String _filtroClassificacao = 'OPERATIONAL'; // 'OPERATIONAL', 'TEST_DEMO', 'ALL'
   String _filtroStatus = 'ALL';
@@ -63,9 +64,19 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
         limit: 50,
         excludeTestExamples: _ocultarTestesAuditoria,
       );
+      final prefs = await SharedPreferences.getInstance();
+      final resolvedOwnCompanyId =
+          (perfil['companyId'] ?? perfil['user']?['companyId'] ?? prefs.getString('company_id'))
+              ?.toString()
+              .trim();
 
+      if (!mounted) return;
       setState(() {
         _perfilProprietario = perfil;
+        _loggedCompanyId =
+            (resolvedOwnCompanyId != null && resolvedOwnCompanyId.isNotEmpty)
+                ? resolvedOwnCompanyId
+                : null;
         _empresas = empresas;
         _logsAuditoria = logs;
       });
@@ -81,6 +92,16 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     } finally {
       if (mounted) setState(() => _carregando = false);
     }
+  }
+
+  bool _isOwnSuperAdminCompany(Map<String, dynamic> empresa) {
+    final compId = empresa['id']?.toString().trim() ?? '';
+    if (compId.isEmpty) return false;
+    if (empresa['isCurrentUserCompany'] == true || empresa['isOwnCompany'] == true) {
+      return true;
+    }
+    final ownId = _loggedCompanyId?.trim() ?? '';
+    return ownId.isNotEmpty && ownId == compId;
   }
 
   Future<bool> _garantirStepUpAuth(String acaoDescricao) async {
@@ -1990,6 +2011,27 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                 ),
                 const SizedBox(width: 6),
                 IconButton(
+                  tooltip: _isOwnSuperAdminCompany(empresa)
+                      ? 'Empresa vinculada ao SuperAdmin logado (exclusão bloqueada)'
+                      : 'Excluir Empresa',
+                  style: IconButton.styleFrom(
+                    side: BorderSide(
+                      color: _isOwnSuperAdminCompany(empresa)
+                          ? const Color(0xFF334155)
+                          : const Color(0xFFEF4444).withOpacity(0.55),
+                    ),
+                    foregroundColor: _isOwnSuperAdminCompany(empresa)
+                        ? const Color(0xFF475569)
+                        : const Color(0xFFF87171),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                  onPressed: _isOwnSuperAdminCompany(empresa)
+                      ? null
+                      : () => _confirmarExcluirEmpresaSuperAdmin(empresa),
+                ),
+                const SizedBox(width: 6),
+                IconButton(
                   tooltip: 'Mais ações',
                   style: IconButton.styleFrom(
                     side: const BorderSide(color: Color(0xFF475569)),
@@ -2207,12 +2249,91 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                     subtitle: 'Remove definitivamente este registro TEST_DEMO e seus vínculos',
                     onTap: () => _confirmarExcluirEmpresaTeste(empresa),
                   ),
+                Builder(
+                  builder: (_) {
+                    final isOwnCompany = _isOwnSuperAdminCompany(empresa);
+                    return buildOption(
+                      icon: isOwnCompany
+                          ? Icons.lock_outline_rounded
+                          : Icons.delete_forever_rounded,
+                      color: isOwnCompany
+                          ? const Color(0xFF64748B)
+                          : const Color(0xFFEF4444),
+                      title: isOwnCompany
+                          ? 'Excluir Empresa (Bloqueada)'
+                          : 'Excluir Empresa',
+                      subtitle: isOwnCompany
+                          ? 'Empresa vinculada ao SuperAdmin logado não pode ser excluída'
+                          : 'Remove permanentemente esta empresa e todos os vínculos no servidor',
+                      onTap: () {
+                        if (isOwnCompany) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Não é possível excluir a própria empresa vinculada ao SuperAdmin logado.',
+                              ),
+                              backgroundColor: Colors.orangeAccent,
+                            ),
+                          );
+                          return;
+                        }
+                        _confirmarExcluirEmpresaSuperAdmin(empresa);
+                      },
+                    );
+                  },
+                ),
               ],
             ),
           ),
         );
       },
     );
+  }
+
+  Future<void> _confirmarExcluirEmpresaSuperAdmin(Map<String, dynamic> empresa) async {
+    final compId = empresa['id']?.toString().trim() ?? '';
+    if (compId.isEmpty) return;
+
+    if (_isOwnSuperAdminCompany(empresa)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Não é possível excluir a própria empresa vinculada ao SuperAdmin logado.',
+          ),
+          backgroundColor: Colors.orangeAccent,
+        ),
+      );
+      return;
+    }
+
+    final rawName = (empresa['name'] ?? '').toString().trim();
+    final tradeName = (empresa['tradeName'] ?? '').toString().trim();
+    final compDisplayName = tradeName.isNotEmpty
+        ? tradeName
+        : (rawName.isNotEmpty ? rawName : 'Empresa');
+
+    final deleted = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _DeleteCompanyConfirmDialog(
+        companyDisplayName: compDisplayName,
+        legalOrInternalName: rawName,
+        onConfirmDelete: () => _api.deleteCompanyAsSuperAdmin(compId),
+      ),
+    );
+
+    if (deleted == true && mounted) {
+      setState(() {
+        _empresas.removeWhere((item) => item['id']?.toString() == compId);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Empresa "$compDisplayName" excluída permanentemente.'),
+          backgroundColor: const Color(0xFF10B981),
+        ),
+      );
+      _carregarDados();
+    }
   }
 
   Future<void> _confirmarExcluirEmpresaTeste(Map<String, dynamic> empresa) async {
@@ -2753,6 +2874,192 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
           ),
         ],
       ),
+    );
+  }
+}
+
+class _DeleteCompanyConfirmDialog extends StatefulWidget {
+  final String companyDisplayName;
+  final String legalOrInternalName;
+  final Future<Map<String, dynamic>> Function() onConfirmDelete;
+
+  const _DeleteCompanyConfirmDialog({
+    required this.companyDisplayName,
+    required this.legalOrInternalName,
+    required this.onConfirmDelete,
+  });
+
+  @override
+  State<_DeleteCompanyConfirmDialog> createState() =>
+      _DeleteCompanyConfirmDialogState();
+}
+
+class _DeleteCompanyConfirmDialogState extends State<_DeleteCompanyConfirmDialog> {
+  final TextEditingController _confirmController = TextEditingController();
+  bool _submitting = false;
+
+  bool get _isConfirmationValid {
+    final typed = _confirmController.text.trim();
+    if (typed.isEmpty) return false;
+    if (typed == 'EXCLUIR') return true;
+    if (typed == widget.companyDisplayName.trim()) return true;
+    if (widget.legalOrInternalName.trim().isNotEmpty &&
+        typed == widget.legalOrInternalName.trim()) {
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  void dispose() {
+    _confirmController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleDelete() async {
+    if (!_isConfirmationValid || _submitting) return;
+    setState(() => _submitting = true);
+    try {
+      await widget.onConfirmDelete();
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      final cleanError = e.toString().replaceFirst('Exception: ', '').trim();
+      Navigator.of(context).pop(false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            cleanError.isNotEmpty
+                ? 'Erro ao excluir empresa: $cleanError'
+                : 'Erro ao excluir empresa.',
+          ),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: const Color(0xFF160D24),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: Colors.redAccent.withOpacity(0.55)),
+      ),
+      title: const Row(
+        children: [
+          Icon(Icons.warning_amber_rounded, color: Color(0xFFEF4444), size: 22),
+          SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Excluir Empresa Permanentemente',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0D0714),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: const Color(0xFFEF4444).withOpacity(0.45),
+                ),
+              ),
+              child: Text(
+                'Atenção: esta ação é permanente e apaga usuários, fichas, lotes, vendas e registros vinculados exclusivamente à empresa "${widget.companyDisplayName}".',
+                style: const TextStyle(
+                  color: Color(0xFFFCA5A5),
+                  fontSize: 12.5,
+                  height: 1.4,
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'Para confirmar, digite "${widget.companyDisplayName}" ou a palavra EXCLUIR:',
+              style: const TextStyle(
+                color: Color(0xFFCBD5E1),
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _confirmController,
+              enabled: !_submitting,
+              onChanged: (_) => setState(() {}),
+              style: const TextStyle(color: Colors.white, fontSize: 13.5),
+              decoration: InputDecoration(
+                hintText: 'Digite EXCLUIR ou o nome exato da empresa',
+                hintStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                filled: true,
+                fillColor: const Color(0xFF0D0714),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(
+                    color: const Color(0xFFA855F7).withOpacity(0.45),
+                  ),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(
+                    color: Color(0xFFA855F7),
+                    width: 1.5,
+                  ),
+                ),
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _submitting ? null : () => Navigator.of(context).pop(false),
+          child: const Text(
+            'Cancelar',
+            style: TextStyle(color: Color(0xFF94A3B8)),
+          ),
+        ),
+        ElevatedButton.icon(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFFDC2626),
+            disabledBackgroundColor: const Color(0xFF3F1D2B),
+            foregroundColor: Colors.white,
+            disabledForegroundColor: Colors.white38,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+          onPressed: (_isConfirmationValid && !_submitting) ? _handleDelete : null,
+          icon: _submitting
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Icon(Icons.delete_forever_rounded, size: 17),
+          label: Text(
+            _submitting ? 'Excluindo...' : 'Excluir Permanentemente',
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+        ),
+      ],
     );
   }
 }

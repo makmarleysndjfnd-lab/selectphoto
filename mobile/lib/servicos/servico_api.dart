@@ -3513,6 +3513,26 @@ class ApiService {
     }
   }
 
+  /// Etapa 51: Exclusão definitiva de empresa via SuperAdmin (DELETE /api/superadmin/companies/:id)
+  Future<Map<String, dynamic>> deleteCompanyAsSuperAdmin(String companyId) async {
+    try {
+      final resp = await _dio.delete('/superadmin/companies/$companyId');
+      if (resp.data is Map) {
+        return Map<String, dynamic>.from(resp.data as Map);
+      }
+      return {'success': true};
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      final backendMsg = data is Map
+          ? (data['error'] ?? data['message'])?.toString().trim()
+          : null;
+      if (backendMsg != null && backendMsg.isNotEmpty) {
+        throw Exception(backendMsg);
+      }
+      throw Exception(_extractError(e));
+    }
+  }
+
   Future<Map<String, dynamic>> getSuperAdminCompanyIntegrations(String companyId) async {
     try {
       final resp = await _dio.get('/superadmin/companies/$companyId/integrations');
