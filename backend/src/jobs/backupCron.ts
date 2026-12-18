@@ -2,13 +2,14 @@ import cron from 'node-cron';
 import { generateBackupJson } from '../services/backupService';
 import { s3 } from '../middleware/upload';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
+import { getBrtDateString } from '../utils/brtDate';
 
 export const backupCron = async () => {
   try {
     console.log('[CRON] Iniciando backup geral do banco de dados...');
     const backupJsonString = await generateBackupJson();
     
-    const dateStr = new Date().toISOString().split('T')[0];
+    const dateStr = getBrtDateString();
     const filename = `backups/backup-selectphoto-${dateStr}.json`;
 
     const command = new PutObjectCommand({

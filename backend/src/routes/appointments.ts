@@ -1,6 +1,7 @@
 import express, { Response } from 'express';
 import { prisma } from '../services/prisma';
 import { authenticateToken, AuthRequest } from '../middleware/authMiddleware';
+import { toBrtStartOfDay, toBrtEndOfDay, getBrtMonthRange } from '../utils/brtDate';
 
 const router = express.Router();
 
@@ -142,18 +143,17 @@ router.get('/seller/:sellerId', authenticateToken, async (req: AuthRequest, res:
         };
       }
     } else if (date) {
-      const startOfDay = new Date(date as string);
-      startOfDay.setHours(0, 0, 0, 0);
-      const endOfDay = new Date(date as string);
-      endOfDay.setHours(23, 59, 59, 999);
+      const startOfDay = toBrtStartOfDay(date as string);
+      const endOfDay = toBrtEndOfDay(date as string);
       
-      whereClause.dateTime = {
-        gte: startOfDay,
-        lte: endOfDay,
-      };
+      if (!isNaN(startOfDay.getTime()) && !isNaN(endOfDay.getTime())) {
+        whereClause.dateTime = {
+          gte: startOfDay,
+          lte: endOfDay,
+        };
+      }
     } else if (month && year) {
-      const startOfMonth = new Date(Number(year), Number(month) - 1, 1);
-      const endOfMonth = new Date(Number(year), Number(month), 0, 23, 59, 59, 999);
+      const { start: startOfMonth, end: endOfMonth } = getBrtMonthRange(Number(year), Number(month));
 
       whereClause.dateTime = {
         gte: startOfMonth,
@@ -186,14 +186,13 @@ router.get('/unified/:sellerId', authenticateToken, async (req: AuthRequest, res
       return;
     }
 
-    // Janela padrão: 4 dias anteriores ao dia atual em diante (início do dia)
+    // Janela padrão: 4 dias anteriores ao dia atual em diante (início do dia em BRT -03:00)
     let windowStart: Date;
     if (from) {
       const parsedFrom = new Date(from as string);
-      windowStart = !isNaN(parsedFrom.getTime()) ? parsedFrom : new Date(Date.now() - 4 * 24 * 60 * 60 * 1000);
+      windowStart = !isNaN(parsedFrom.getTime()) ? parsedFrom : toBrtStartOfDay(new Date(Date.now() - 4 * 24 * 60 * 60 * 1000));
     } else {
-      windowStart = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000);
-      windowStart.setHours(0, 0, 0, 0);
+      windowStart = toBrtStartOfDay(new Date(Date.now() - 4 * 24 * 60 * 60 * 1000));
     }
 
     // 1. Buscar compromissos pessoais
@@ -205,13 +204,18 @@ router.get('/unified/:sellerId', authenticateToken, async (req: AuthRequest, res
       orderBy: { dateTime: 'asc' },
     });
 
-    // 2. Buscar agendamentos de fichas/clientes associados ao vendedor
+    // 2. Buscar agendamentos de fichas/clientes associados ao vendedor (isolamento multi-tenant na raiz)
     const clientWhere: any = {
-      OR: [
-        { responsibleId: sellerId },
-        { client: { assignedSellerId: sellerId, ...(userCompanyId ? { companyId: userCompanyId } : {}) } },
+      AND: [
+        ...(userCompanyId ? [{ client: { companyId: userCompanyId } }] : []),
+        {
+          OR: [
+            { responsibleId: sellerId },
+            { client: { assignedSellerId: sellerId } },
+          ],
+        },
+        { date: { gte: windowStart } },
       ],
-      date: { gte: windowStart },
     };
 
     const clientApps = await prisma.appointment.findMany({

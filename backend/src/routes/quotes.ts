@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import quotesData from '../data/quotes.json';
+import { getBrtDateString } from '../utils/brtDate';
 
 const router = Router();
 
@@ -28,7 +29,7 @@ router.get('/daily', (req, res) => {
     return res.status(404).json({ error: 'Nenhuma frase encontrada no banco de dados.' });
   }
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = getBrtDateString();
 
   // If cache is valid for today, return the cached quote
   if (dailyQuoteCache && dailyQuoteCache.date === today) {
@@ -56,17 +57,6 @@ router.get('/random', (req, res) => {
     return res.status(404).json({ error: 'Nenhuma frase encontrada no banco de dados.' });
   }
   
-  const randomIndex = Math.floor(Math.random() * quotes.length);
-  res.json(quotes[randomIndex]);
-});
-
-// GET /quotes/random - Returns a completely random quote
-router.get('/random', (req, res) => {
-  const quotes = getQuotes();
-  if (quotes.length === 0) {
-    return res.status(404).json({ error: 'Nenhuma frase encontrada no banco de dados.' });
-  }
-
   const randomIndex = Math.floor(Math.random() * quotes.length);
   res.json(quotes[randomIndex]);
 });

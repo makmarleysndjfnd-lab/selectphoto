@@ -349,7 +349,7 @@ router.post('/close-event', authMiddleware, async (req: AuthRequest, res) => {
 });
 
 // Release batch to stock (Admin)
-router.put('/batch/:id/release', authMiddleware, async (req: AuthRequest, res) => {
+router.put('/batch/:id/release', authMiddleware, requireAdminOrSupervisor, async (req: AuthRequest, res) => {
     try {
         const { id } = req.params;
         const companyId = req.user?.companyId;
@@ -718,7 +718,7 @@ router.get('/pending-returns', authMiddleware, requireAdminOrSupervisor, async (
 });
 
 // Receive returned book (Admin QR scan or code at base)
-router.post('/receive-return', authMiddleware, async (req: AuthRequest, res) => {
+router.post('/receive-return', authMiddleware, requireAdminOrSupervisor, async (req: AuthRequest, res) => {
     try {
         const { sequenceNumber, clientId, qrCode, code, condition } = req.body;
         const rawIdentifier =
@@ -1055,7 +1055,7 @@ router.put('/client/:id/force-send', authMiddleware, async (req: AuthRequest, re
 });
 
 // Force release a single client to Stock (Admin action)
-router.put('/client/:id/force-release', authMiddleware, async (req: AuthRequest, res) => {
+router.put('/client/:id/force-release', authMiddleware, requireAdminOrSupervisor, async (req: AuthRequest, res) => {
     try {
         const { id } = req.params;
         const companyId = req.user?.companyId;
@@ -1064,48 +1064,56 @@ router.put('/client/:id/force-release', authMiddleware, async (req: AuthRequest,
             return res.status(403).json({ error: 'Empresa não identificada' });
         }
 
-        const client = await prisma.client.findUnique({ where: { id: id as string } });
-        if (!client || (client.companyId !== companyId && req.user?.role !== 'SUPER_ADMIN')) {
-            return res.status(404).json({ error: 'Client not found' });
-        }
+        const updated = await prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT id FROM "Client" WHERE id = ${id as string} FOR UPDATE`;
+            const client = await tx.client.findUnique({ where: { id: id as string } });
+            if (!client || (client.companyId !== companyId && req.user?.role !== 'SUPER_ADMIN')) {
+                return null;
+            }
 
-        let batchId = client.batchId;
-        if (!batchId) {
-            // Create a pseudo batch if none exists
-            const batch = await prisma.bookBatch.create({
+            let batchId = client.batchId;
+            if (!batchId) {
+                const batch = await tx.bookBatch.create({
+                    data: {
+                        name: `Resgate Admin - ${client.name}`,
+                        photographerId: client.photographerId || req.user!.id,
+                        companyId: client.companyId || companyId,
+                        status: 'IN_STOCK'
+                    }
+                });
+                batchId = batch.id;
+            }
+
+            const updatedClient = await tx.client.update({
+                where: { id: client.id },
                 data: {
-                    name: `Resgate Admin - ${client.name}`,
-                    photographerId: client.photographerId || req.user!.id,
-                    companyId,
-                    status: 'IN_STOCK'
+                    bookStatus: 'IN_STOCK',
+                    assignedSellerId: null,
+                    batchId
                 }
             });
-            batchId = batch.id;
+
+            await tx.clientTimeline.create({
+              data: {
+                clientId: client.id,
+                cycle: client.commercialCycle || 1,
+                previousStatus: client.bookStatus,
+                newStatus: 'IN_STOCK',
+                previousSellerId: client.assignedSellerId,
+                newSellerId: null,
+                authorId: req.user?.id,
+                authorRole: req.user?.role,
+                action: 'FORCE_RELEASE_ADMIN',
+                reason: 'Ficha liberada para estoque central pelo Admin',
+              },
+            });
+
+            return updatedClient;
+        });
+
+        if (!updated) {
+            return res.status(404).json({ error: 'Client not found' });
         }
-
-        const updated = await prisma.client.update({
-            where: { id: client.id },
-            data: { 
-                bookStatus: 'IN_STOCK',
-                assignedSellerId: null,
-                batchId
-            }
-        });
-
-        await prisma.clientTimeline.create({
-          data: {
-            clientId: client.id,
-            cycle: client.commercialCycle || 1,
-            previousStatus: client.bookStatus,
-            newStatus: 'IN_STOCK',
-            previousSellerId: client.assignedSellerId,
-            newSellerId: null,
-            authorId: req.user?.id,
-            authorRole: req.user?.role,
-            action: 'FORCE_RELEASE_ADMIN',
-            reason: 'Ficha liberada para estoque central pelo Admin',
-          },
-        });
 
         res.json({ message: 'Ficha liberada com sucesso', client: updated });
     } catch (error: any) {
@@ -1114,7 +1122,7 @@ router.put('/client/:id/force-release', authMiddleware, async (req: AuthRequest,
 });
 
 // Admin puxa do Vendedor (DISTRIBUTED -> IN_STOCK)
-router.put('/client/:id/force-return-to-stock', authMiddleware, async (req: AuthRequest, res) => {
+router.put('/client/:id/force-return-to-stock', authMiddleware, requireAdminOrSupervisor, async (req: AuthRequest, res) => {
     try {
         const { id } = req.params;
         const companyId = req.user?.companyId;
@@ -1123,30 +1131,39 @@ router.put('/client/:id/force-return-to-stock', authMiddleware, async (req: Auth
             return res.status(403).json({ error: 'Empresa não identificada' });
         }
 
-        const client = await prisma.client.findUnique({ where: { id: id as string } });
-        if (!client || (client.companyId !== companyId && req.user?.role !== 'SUPER_ADMIN') || client.bookStatus !== 'DISTRIBUTED') {
+        const updated = await prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT id FROM "Client" WHERE id = ${id as string} FOR UPDATE`;
+            const client = await tx.client.findUnique({ where: { id: id as string } });
+            if (!client || (client.companyId !== companyId && req.user?.role !== 'SUPER_ADMIN') || client.bookStatus !== 'DISTRIBUTED') {
+                return null;
+            }
+
+            const updatedClient = await tx.client.update({
+                where: { id: client.id },
+                data: { bookStatus: 'IN_STOCK', assignedSellerId: null }
+            });
+
+            await tx.clientTimeline.create({
+              data: {
+                clientId: client.id,
+                cycle: client.commercialCycle || 1,
+                previousStatus: client.bookStatus,
+                newStatus: 'IN_STOCK',
+                previousSellerId: client.assignedSellerId,
+                newSellerId: null,
+                authorId: req.user?.id,
+                authorRole: req.user?.role,
+                action: 'FORCE_RETURN_TO_STOCK',
+                reason: 'Admin resgatou a posse da ficha de volta para o estoque central',
+              },
+            });
+
+            return updatedClient;
+        });
+
+        if (!updated) {
             return res.status(404).json({ error: 'Client not found or not distributed' });
         }
-
-        const updated = await prisma.client.update({
-            where: { id: client.id },
-            data: { bookStatus: 'IN_STOCK', assignedSellerId: null }
-        });
-
-        await prisma.clientTimeline.create({
-          data: {
-            clientId: client.id,
-            cycle: client.commercialCycle || 1,
-            previousStatus: client.bookStatus,
-            newStatus: 'IN_STOCK',
-            previousSellerId: client.assignedSellerId,
-            newSellerId: null,
-            authorId: req.user?.id,
-            authorRole: req.user?.role,
-            action: 'FORCE_RETURN_TO_STOCK',
-            reason: 'Admin resgatou a posse da ficha de volta para o estoque central',
-          },
-        });
 
         res.json({ message: 'Ficha resgatada para estoque', client: updated });
     } catch (error: any) {
@@ -1160,59 +1177,77 @@ router.put('/client/:id/force-return', authMiddleware, async (req: AuthRequest, 
         const { id } = req.params;
         const sellerId = req.user?.id;
         const companyId = req.user?.companyId;
+        const isAdminOrSup = ['ADMIN', 'SUPERVISOR', 'COMPANY_ADMIN', 'SUPER_ADMIN', 'SELLER_MANAGER'].includes(
+            String(req.user?.role || '').toUpperCase()
+        );
 
         if (!companyId && req.user?.role !== 'SUPER_ADMIN') {
             return res.status(403).json({ error: 'Empresa não identificada' });
         }
 
-        const client = await prisma.client.findUnique({ where: { id: id as string } });
-        if (!client || (client.companyId !== companyId && req.user?.role !== 'SUPER_ADMIN') || client.bookStatus !== 'DISTRIBUTED') {
+        const result = await prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT id FROM "Client" WHERE id = ${id as string} FOR UPDATE`;
+            const client = await tx.client.findUnique({ where: { id: id as string } });
+            if (!client || (client.companyId !== companyId && req.user?.role !== 'SUPER_ADMIN') || client.bookStatus !== 'DISTRIBUTED') {
+                return { status: 404 as const };
+            }
+            if (!isAdminOrSup && client.assignedSellerId !== sellerId) {
+                return { status: 403 as const };
+            }
+
+            const updatedClient = await tx.client.update({
+                where: { id: client.id },
+                data: { bookStatus: 'AWAITING_RETURN' }
+            });
+
+            await tx.clientTimeline.create({
+              data: {
+                clientId: client.id,
+                cycle: client.commercialCycle || 1,
+                previousStatus: client.bookStatus,
+                newStatus: 'AWAITING_RETURN',
+                previousSellerId: client.assignedSellerId,
+                newSellerId: client.assignedSellerId,
+                authorId: sellerId,
+                authorRole: req.user?.role,
+                action: 'FORCE_RETURN_SELLER',
+                reason: 'Vendedor enviou ficha para devolução ao Admin',
+              },
+            });
+
+            return { status: 200 as const, client, updatedClient };
+        });
+
+        if (result.status === 404) {
             return res.status(404).json({ error: 'Client not found or not distributed' });
         }
-
-        const updated = await prisma.client.update({
-            where: { id: client.id },
-            data: { bookStatus: 'AWAITING_RETURN' }
-        });
-
-        await prisma.clientTimeline.create({
-          data: {
-            clientId: client.id,
-            cycle: client.commercialCycle || 1,
-            previousStatus: client.bookStatus,
-            newStatus: 'AWAITING_RETURN',
-            previousSellerId: client.assignedSellerId,
-            newSellerId: client.assignedSellerId,
-            authorId: sellerId,
-            authorRole: req.user?.role,
-            action: 'FORCE_RETURN_SELLER',
-            reason: 'Vendedor enviou ficha para devolução ao Admin',
-          },
-        });
+        if (result.status === 403) {
+            return res.status(403).json({ error: 'Você não tem permissão para devolver uma ficha que não está sob sua posse.' });
+        }
 
         // Notify Admins
-        const admins = await prisma.user.findMany({ where: { role: 'ADMIN', companyId } });
+        const admins = await prisma.user.findMany({ where: { role: 'ADMIN', companyId: result.client.companyId || companyId } });
         for (const admin of admins) {
             await prisma.notification.create({
                 data: {
                     title: 'Devolução Forçada (Vendedor)',
-                    message: `Vendedor devolveu à força a ficha de ${client.name || 'Sem Nome'}.`,
+                    message: `Vendedor devolveu à força a ficha de ${result.client.name || 'Sem Nome'}.`,
                     type: 'SYSTEM',
                     senderId: sellerId,
                     recipientId: admin.id,
-                    companyId
+                    companyId: result.client.companyId || companyId
                 }
             });
         }
 
-        res.json({ message: 'Ficha enviada para devolução', client: updated });
+        res.json({ message: 'Ficha enviada para devolução', client: result.updatedClient });
     } catch (error: any) {
         res.status(500).json({ error: error.message });
     }
 });
 
 // Admin puxa do Rebolo (DISTRIBUTED_REBOLO -> IN_STOCK_REBOLO)
-router.put('/client/:id/force-return-rebolo-stock', authMiddleware, async (req: AuthRequest, res) => {
+router.put('/client/:id/force-return-rebolo-stock', authMiddleware, requireAdminOrSupervisor, async (req: AuthRequest, res) => {
     try {
         const { id } = req.params;
         const companyId = req.user?.companyId;
@@ -1221,30 +1256,39 @@ router.put('/client/:id/force-return-rebolo-stock', authMiddleware, async (req: 
             return res.status(403).json({ error: 'Empresa não identificada' });
         }
 
-        const client = await prisma.client.findUnique({ where: { id: id as string } });
-        if (!client || (client.companyId !== companyId && req.user?.role !== 'SUPER_ADMIN') || client.bookStatus !== 'DISTRIBUTED_REBOLO') {
+        const updated = await prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT id FROM "Client" WHERE id = ${id as string} FOR UPDATE`;
+            const client = await tx.client.findUnique({ where: { id: id as string } });
+            if (!client || (client.companyId !== companyId && req.user?.role !== 'SUPER_ADMIN') || client.bookStatus !== 'DISTRIBUTED_REBOLO') {
+                return null;
+            }
+
+            const updatedClient = await tx.client.update({
+                where: { id: client.id },
+                data: { bookStatus: 'IN_STOCK_REBOLO', assignedSellerId: null }
+            });
+
+            await tx.clientTimeline.create({
+              data: {
+                clientId: client.id,
+                cycle: client.commercialCycle || 2,
+                previousStatus: client.bookStatus,
+                newStatus: 'IN_STOCK_REBOLO',
+                previousSellerId: client.assignedSellerId,
+                newSellerId: null,
+                authorId: req.user?.id,
+                authorRole: req.user?.role,
+                action: 'FORCE_RETURN_REBOLO_STOCK',
+                reason: 'Admin resgatou ficha de rebolo para o estoque de rebolo',
+              },
+            });
+
+            return updatedClient;
+        });
+
+        if (!updated) {
             return res.status(404).json({ error: 'Client not found or not distributed as rebolo' });
         }
-
-        const updated = await prisma.client.update({
-            where: { id: client.id },
-            data: { bookStatus: 'IN_STOCK_REBOLO', assignedSellerId: null }
-        });
-
-        await prisma.clientTimeline.create({
-          data: {
-            clientId: client.id,
-            cycle: client.commercialCycle || 2,
-            previousStatus: client.bookStatus,
-            newStatus: 'IN_STOCK_REBOLO',
-            previousSellerId: client.assignedSellerId,
-            newSellerId: null,
-            authorId: req.user?.id,
-            authorRole: req.user?.role,
-            action: 'FORCE_RETURN_REBOLO_STOCK',
-            reason: 'Admin resgatou ficha de rebolo para o estoque de rebolo',
-          },
-        });
 
         res.json({ message: 'Rebolo resgatado para estoque', client: updated });
     } catch (error: any) {
@@ -1258,52 +1302,70 @@ router.put('/client/:id/force-return-rebolo', authMiddleware, async (req: AuthRe
         const { id } = req.params;
         const sellerId = req.user?.id;
         const companyId = req.user?.companyId;
+        const isAdminOrSup = ['ADMIN', 'SUPERVISOR', 'COMPANY_ADMIN', 'SUPER_ADMIN', 'SELLER_MANAGER'].includes(
+            String(req.user?.role || '').toUpperCase()
+        );
 
         if (!companyId && req.user?.role !== 'SUPER_ADMIN') {
             return res.status(403).json({ error: 'Empresa não identificada' });
         }
 
-        const client = await prisma.client.findUnique({ where: { id: id as string } });
-        if (!client || (client.companyId !== companyId && req.user?.role !== 'SUPER_ADMIN') || client.bookStatus !== 'DISTRIBUTED_REBOLO') {
+        const result = await prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT id FROM "Client" WHERE id = ${id as string} FOR UPDATE`;
+            const client = await tx.client.findUnique({ where: { id: id as string } });
+            if (!client || (client.companyId !== companyId && req.user?.role !== 'SUPER_ADMIN') || client.bookStatus !== 'DISTRIBUTED_REBOLO') {
+                return { status: 404 as const };
+            }
+            if (!isAdminOrSup && client.assignedSellerId !== sellerId) {
+                return { status: 403 as const };
+            }
+
+            const updatedClient = await tx.client.update({
+                where: { id: client.id },
+                data: { bookStatus: 'AWAITING_RETURN' }
+            });
+
+            await tx.clientTimeline.create({
+              data: {
+                clientId: client.id,
+                cycle: client.commercialCycle || 2,
+                previousStatus: client.bookStatus,
+                newStatus: 'AWAITING_RETURN',
+                previousSellerId: client.assignedSellerId,
+                newSellerId: client.assignedSellerId,
+                authorId: sellerId,
+                authorRole: req.user?.role,
+                action: 'FORCE_RETURN_REBOLO_SELLER',
+                reason: 'Vendedor devolveu ficha de rebolo para o Admin',
+              },
+            });
+
+            return { status: 200 as const, client, updatedClient };
+        });
+
+        if (result.status === 404) {
             return res.status(404).json({ error: 'Client not found or not distributed as rebolo' });
         }
-
-        const updated = await prisma.client.update({
-            where: { id: client.id },
-            data: { bookStatus: 'AWAITING_RETURN' }
-        });
-
-        await prisma.clientTimeline.create({
-          data: {
-            clientId: client.id,
-            cycle: client.commercialCycle || 2,
-            previousStatus: client.bookStatus,
-            newStatus: 'AWAITING_RETURN',
-            previousSellerId: client.assignedSellerId,
-            newSellerId: client.assignedSellerId,
-            authorId: sellerId,
-            authorRole: req.user?.role,
-            action: 'FORCE_RETURN_REBOLO_SELLER',
-            reason: 'Vendedor devolveu ficha de rebolo para o Admin',
-          },
-        });
+        if (result.status === 403) {
+            return res.status(403).json({ error: 'Você não tem permissão para devolver uma ficha de rebolo que não está sob sua posse.' });
+        }
 
         // Notify Admins
-        const admins = await prisma.user.findMany({ where: { role: 'ADMIN', companyId } });
+        const admins = await prisma.user.findMany({ where: { role: 'ADMIN', companyId: result.client.companyId || companyId } });
         for (const admin of admins) {
             await prisma.notification.create({
                 data: {
                     title: 'Devolução Forçada (Rebolo)',
-                    message: `Rebolo devolveu à força a ficha de ${client.name || 'Sem Nome'}.`,
+                    message: `Rebolo devolveu à força a ficha de ${result.client.name || 'Sem Nome'}.`,
                     type: 'SYSTEM',
                     senderId: sellerId,
                     recipientId: admin.id,
-                    companyId
+                    companyId: result.client.companyId || companyId
                 }
             });
         }
 
-        res.json({ message: 'Rebolo enviado para devolução', client: updated });
+        res.json({ message: 'Rebolo enviado para devolução', client: result.updatedClient });
     } catch (error: any) {
         res.status(500).json({ error: error.message });
     }
@@ -1646,7 +1708,7 @@ router.get('/batch', authMiddleware, async (req: AuthRequest, res) => {
 });
 
 // Update batch base city (Admin)
-router.patch('/batch/:id/base-city', authMiddleware, async (req: AuthRequest, res) => {
+router.patch('/batch/:id/base-city', authMiddleware, requireAdminOrSupervisor, async (req: AuthRequest, res) => {
     try {
         const { id } = req.params;
         const { baseCity } = req.body;

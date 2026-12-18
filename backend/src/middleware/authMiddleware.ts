@@ -299,8 +299,28 @@ export const authenticateToken = async (
         });
         return;
       }
+      if (isBeforePasswordReset(decoded.iat, actor.passwordResetAt)) {
+        res.status(401).json({
+          error: 'SUPPORT_TOKEN_REVOKED',
+          message: 'Sessão de suporte revogada após redefinição de senha.',
+        });
+        return;
+      }
       if (!targetCompany) {
         res.status(404).json({ error: 'Empresa alvo não encontrada para sessão de suporte.' });
+        return;
+      }
+      // Impede vazamento cross-tenant durante sessão de suporte auditada
+      const requestedCompanyId = req.params.companyId || req.query.companyId || req.body?.companyId;
+      if (
+        requestedCompanyId &&
+        typeof requestedCompanyId === 'string' &&
+        requestedCompanyId !== targetCompany.id
+      ) {
+        res.status(403).json({
+          error: 'SUPPORT_COMPANY_MISMATCH',
+          message: 'A sessão de suporte está restrita exclusivamente à empresa alvo autorizada.',
+        });
         return;
       }
       req.user = {

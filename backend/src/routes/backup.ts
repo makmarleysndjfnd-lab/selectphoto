@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import { authenticateToken, AuthRequest, requireAdmin, requireSuperAdmin } from '../middleware/authMiddleware';
 import { generateBackupJson } from '../services/backupService';
+import { getBrtDateString } from '../utils/brtDate';
 import {
   assertGlobalDumpDownloadForbidden,
   assertWebRestoreForbidden,
@@ -33,7 +34,7 @@ router.get('/download', authenticateToken, requireAdmin, async (req: AuthRequest
 
     // 3. Exportação sanitizada de dados da própria empresa para o administrador local
     const backupJsonString = await generateBackupJson(targetCompanyId);
-    const dateStr = new Date().toISOString().split('T')[0];
+    const dateStr = getBrtDateString();
     const filename = `backup-selectphoto-empresa-${targetCompanyId}-${dateStr}.json`;
 
     res.setHeader('Content-Type', 'application/json');

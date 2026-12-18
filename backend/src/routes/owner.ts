@@ -8,6 +8,7 @@ import {
   requireStepUpAuth,
   AuthRequest,
 } from '../middleware/authMiddleware';
+import { loginRateLimiter } from '../middleware/securityMiddleware';
 import { recordOperationalAuditEvent } from '../services/operationalAuditService';
 import { isConfirmedTestCompany } from '../constants/companyClassification';
 import {
@@ -69,7 +70,7 @@ async function logContractAudit(data: {
 
 // ── 1. Step-Up Authentication ────────────────────────────────────────────────
 
-router.post('/auth/step-up', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/auth/step-up', loginRateLimiter, authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user?.id;
     if (!userId) {

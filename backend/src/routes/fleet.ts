@@ -159,7 +159,11 @@ router.delete('/:id', authenticateToken, requireAdminOrSupervisor, async (req: A
     if (!existing || (existing.companyId !== userCompanyId && req.user?.role !== 'SUPER_ADMIN')) {
       return res.status(404).json({ error: 'Car not found' });
     }
-    await prisma.car.delete({ where: { id: id as string } });
+    await prisma.$transaction(async (tx) => {
+      await tx.cost.updateMany({ where: { carId: id as string }, data: { carId: null } });
+      await tx.carChecklist.deleteMany({ where: { carId: id as string } });
+      await tx.car.delete({ where: { id: id as string } });
+    });
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ error: 'Failed to delete car' });

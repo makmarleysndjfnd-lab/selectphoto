@@ -2326,15 +2326,25 @@ export function renderPublicBuyerConfirmationHtml(
         prompt?: any;
         errorMessage?: string;
         errorCode?: string;
+        scriptNonce?: string;
       },
   maybePromptData?: any
 ): string {
+  const scriptNonce =
+    typeof rawTokenOrObj === 'object' && rawTokenOrObj !== null && rawTokenOrObj.scriptNonce
+      ? String(rawTokenOrObj.scriptNonce)
+      : '';
   const esc = (s: string) =>
     String(s || '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;')
+      .replace(/\\/g, '&#92;');
+  const safeJsString = (s: unknown) =>
+    JSON.stringify(String(s ?? '')).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
+  const nonceAttr = scriptNonce ? ` nonce="${esc(scriptNonce)}"` : '';
 
   if (typeof rawTokenOrObj === 'object' && rawTokenOrObj !== null && rawTokenOrObj.errorMessage) {
     const safeErrorMessage = INTERNAL_ERROR_LEAK_PATTERN.test(rawTokenOrObj.errorMessage)
@@ -2573,8 +2583,9 @@ export function renderPublicBuyerConfirmationHtml(
     </div>
   </div>
 
-  <script>
+  <script${nonceAttr}>
     const qrShowRatings = ${qrCfg.showRatingForm ? 'true' : 'false'};
+    const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     const form = document.getElementById('confirmForm');
     const methodSelect = document.getElementById('reportedPaymentMethod');
     const creditBox = document.getElementById('creditFields');
@@ -2671,12 +2682,13 @@ export function renderPublicBuyerConfirmationHtml(
 
       const renderStarsReceipt = (label, rating) => {
         if (!rating) return '';
-        const starsText = '★'.repeat(Number(rating)) + '☆'.repeat(Math.max(0, 5 - Number(rating)));
-        return '<div class="receipt-row"><span class="receipt-label">' + label + ':</span><span class="receipt-value" style="color:#fbbf24;">' + starsText + ' (' + rating + '/5)</span></div>';
+        const safeRating = Math.min(5, Math.max(0, Number(rating) || 0));
+        const starsText = '★'.repeat(safeRating) + '☆'.repeat(Math.max(0, 5 - safeRating));
+        return '<div class="receipt-row"><span class="receipt-label">' + escHtml(label) + ':</span><span class="receipt-value" style="color:#fbbf24;">' + starsText + ' (' + safeRating + '/5)</span></div>';
       };
 
       try {
-        const res = await fetch('/api/sales/public/confirm/${esc(rawToken)}', {
+        const res = await fetch('/api/sales/public/confirm/' + encodeURIComponent(${safeJsString(rawToken)}), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
@@ -2691,30 +2703,31 @@ export function renderPublicBuyerConfirmationHtml(
           const rc = r.qrConfig || {};
           const rawMethod = String(r.reportedPaymentMethod || '').toUpperCase();
           const methodDisplay = r.reportedPaymentMethodLabel || paymentLabelsPt[rawMethod] || r.reportedPaymentMethod || '';
+          const fallbackBuyerName = ${safeJsString(promptData.buyerFirstName)};
           let html = '';
           if (rc.showBatchAndBookCode !== false && r.referenceCode) {
-            html += '<div class="receipt-row"><span class="receipt-label">Código de Referência:</span><span class="receipt-value">' + r.referenceCode + (r.batchName ? ' (' + r.batchName + ')' : '') + '</span></div>';
+            html += '<div class="receipt-row"><span class="receipt-label">Código de Referência:</span><span class="receipt-value">' + escHtml(r.referenceCode) + (r.batchName ? ' (' + escHtml(r.batchName) + ')' : '') + '</span></div>';
           }
           if (rc.showTradeName !== false && r.companyName) {
-            html += '<div class="receipt-row"><span class="receipt-label">Empresa:</span><span class="receipt-value">' + r.companyName + '</span></div>';
+            html += '<div class="receipt-row"><span class="receipt-label">Empresa:</span><span class="receipt-value">' + escHtml(r.companyName) + '</span></div>';
           }
           if (rc.showSellerName !== false && r.sellerName) {
-            html += '<div class="receipt-row"><span class="receipt-label">Vendedor:</span><span class="receipt-value">' + r.sellerName + '</span></div>';
+            html += '<div class="receipt-row"><span class="receipt-label">Vendedor:</span><span class="receipt-value">' + escHtml(r.sellerName) + '</span></div>';
           }
           if (rc.showPhotographerName !== false && r.photographerName) {
-            html += '<div class="receipt-row"><span class="receipt-label">Fotógrafo:</span><span class="receipt-value">' + r.photographerName + '</span></div>';
+            html += '<div class="receipt-row"><span class="receipt-label">Fotógrafo:</span><span class="receipt-value">' + escHtml(r.photographerName) + '</span></div>';
           }
-          html += '<div class="receipt-row"><span class="receipt-label">Titular:</span><span class="receipt-value">' + (r.clientName || '${esc(promptData.buyerFirstName)}') + '</span></div>';
-          html += '<div class="receipt-row"><span class="receipt-label">Data do Registro:</span><span class="receipt-value">' + new Date().toLocaleString('pt-BR') + '</span></div>';
+          html += '<div class="receipt-row"><span class="receipt-label">Titular:</span><span class="receipt-value">' + escHtml(r.clientName || fallbackBuyerName) + '</span></div>';
+          html += '<div class="receipt-row"><span class="receipt-label">Data do Registro:</span><span class="receipt-value">' + escHtml(new Date().toLocaleString('pt-BR')) + '</span></div>';
           if (rc.showSaleValue !== false && r.reportedTotalBrl) {
-            html += '<div class="receipt-row"><span class="receipt-label">Total Declarado:</span><span class="receipt-value">' + r.reportedTotalBrl + '</span></div>';
-            html += '<div class="receipt-row"><span class="receipt-label">Pago no Ato / Entrada:</span><span class="receipt-value">' + (r.reportedPaidBrl || '') + '</span></div>';
+            html += '<div class="receipt-row"><span class="receipt-label">Total Declarado:</span><span class="receipt-value">' + escHtml(r.reportedTotalBrl) + '</span></div>';
+            html += '<div class="receipt-row"><span class="receipt-label">Pago no Ato / Entrada:</span><span class="receipt-value">' + escHtml(r.reportedPaidBrl || '') + '</span></div>';
           }
           if (rc.showPaymentMethod !== false && methodDisplay) {
-            html += '<div class="receipt-row"><span class="receipt-label">Forma de Pagamento:</span><span class="receipt-value">' + methodDisplay + '</span></div>';
+            html += '<div class="receipt-row"><span class="receipt-label">Forma de Pagamento:</span><span class="receipt-value">' + escHtml(methodDisplay) + '</span></div>';
           }
           if (rc.showSacContact !== false && (r.sacPhone || r.sacWhatsapp)) {
-            html += '<div class="receipt-row"><span class="receipt-label">SAC:</span><span class="receipt-value">' + [r.sacPhone, r.sacWhatsapp].filter(Boolean).join(' / ') + '</span></div>';
+            html += '<div class="receipt-row"><span class="receipt-label">SAC:</span><span class="receipt-value">' + escHtml([r.sacPhone, r.sacWhatsapp].filter(Boolean).join(' / ')) + '</span></div>';
           }
           if (rc.showRatingForm !== false) {
             html += renderStarsReceipt('Vendedor', r.serviceRating);
@@ -2722,8 +2735,8 @@ export function renderPublicBuyerConfirmationHtml(
             html += renderStarsReceipt('Fotógrafo', r.photographerRating);
           }
           if (rc.showInstallmentSummary !== false && r.creditDetails) {
-            html += '<div class="receipt-row"><span class="receipt-label">Saldo a Parcelar:</span><span class="receipt-value">' + r.creditDetails.reportedRemainingBrl + '</span></div>';
-            html += '<div class="receipt-row"><span class="receipt-label">Parcelas:</span><span class="receipt-value">' + r.creditDetails.reportedInstallmentsCount + 'x de ' + r.creditDetails.reportedInstallmentBrl + '</span></div>';
+            html += '<div class="receipt-row"><span class="receipt-label">Saldo a Parcelar:</span><span class="receipt-value">' + escHtml(r.creditDetails.reportedRemainingBrl) + '</span></div>';
+            html += '<div class="receipt-row"><span class="receipt-label">Parcelas:</span><span class="receipt-value">' + escHtml(r.creditDetails.reportedInstallmentsCount) + 'x de ' + escHtml(r.creditDetails.reportedInstallmentBrl) + '</span></div>';
           }
 
           receiptContent.innerHTML = html;

@@ -318,6 +318,10 @@ model Client {
   @@index([photographerClosedAt])
   @@index([localId])
   @@index([sequenceNumber])
+  @@index([companyId, bookStatus])
+  @@index([companyId, batchId])
+  @@index([companyId, photographerId])
+  @@index([companyId, createdAt])
 }
 
 model FichaCodeSequence {
@@ -392,6 +396,9 @@ model Appointment {
   responsibleId String?
   client        Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
   responsible   User?    @relation(fields: [responsibleId], references: [id])
+
+  @@index([clientId, date])
+  @@index([responsibleId, date])
 }
 
 model Sale {
@@ -434,6 +441,11 @@ model Sale {
   platformStatementAdjustments PlatformStatementAdjustment[] @relation("OriginSaleAdjustments")
   buyerConfirmations           BuyerPurchaseConfirmation[]
   adjustments                  SaleAdjustment[]
+
+  @@index([companyId, date])
+  @@index([companyId, sellerId, date])
+  @@index([companyId, clientId])
+  @@index([companyId, saleStatus])
 }
 
 model SalePayment {
@@ -468,6 +480,10 @@ model NonSale {
   client           Client   @relation(fields: [clientId], references: [id])
   seller           User     @relation(fields: [sellerId], references: [id])
   supersededBySale Sale?    @relation("SupersededNonSales", fields: [supersededBySaleId], references: [id])
+
+  @@index([companyId, date])
+  @@index([companyId, sellerId, date])
+  @@index([companyId, clientId])
 }
 
 model SellerPhoto {
@@ -561,6 +577,10 @@ model Cost {
   event         CommercialEvent? @relation(fields: [eventId], references: [id])
   team          Team?            @relation(fields: [teamId], references: [id])
   user          User             @relation(fields: [userId], references: [id])
+
+  @@index([companyId, date])
+  @@index([companyId, status])
+  @@index([companyId, userId])
 }
 
 model CommercialEvent {
@@ -650,7 +670,11 @@ model DailyClosing {
   commission      Float
   repasseDebt     Float
   closingType     String   @default("SALES")
+  companyId       String?
+  idempotencyKey  String?  @unique
   seller          User     @relation(fields: [sellerId], references: [id])
+
+  @@index([companyId, sellerId, date])
 }
 
 model BookBatch {
@@ -667,6 +691,9 @@ model BookBatch {
   clients        Client[]
   commissionAdjustments BatchCommissionAdjustment[]
   staffAdvances         StaffAdvanceEntry[]
+
+  @@index([companyId, status])
+  @@index([companyId, date])
 }
 
 model StateRadarCache {
@@ -692,6 +719,9 @@ model Notification {
   sender    User?    @relation("NotificationsSent", fields: [senderId], references: [id])
   recipient User     @relation("NotificationsReceived", fields: [recipientId], references: [id])
   company   Company? @relation(fields: [companyId], references: [id])
+
+  @@index([companyId, recipientId, status])
+  @@index([recipientId, createdAt])
 }
 
 model ClientEditRequest {
@@ -818,6 +848,7 @@ model CreditInstallment {
 
   @@index([agreementId, dueDate])
   @@index([status])
+  @@index([status, dueDate])
 }
 
 model CreditPayment {
@@ -1035,6 +1066,7 @@ model AsaasWebhookEvent {
   processedAt       DateTime?
   createdAt         DateTime  @default(now())
 
+  @@unique([companyId, eventId])
   @@index([externalPaymentId])
   @@index([event])
   @@index([createdAt])

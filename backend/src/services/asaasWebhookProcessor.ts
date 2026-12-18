@@ -173,7 +173,7 @@ export async function processAsaasWebhookEvent(params: {
 
   const companyId = resolved.companyId;
 
-  // 3. Auditoria inicial do evento persistido
+  // 3. Auditoria inicial do evento persistido (deduplicação atômica via unique [companyId, eventId])
   let savedEventId: string | null = null;
   try {
     const saved = await prisma.asaasWebhookEvent.create({
@@ -187,7 +187,13 @@ export async function processAsaasWebhookEvent(params: {
       },
     });
     savedEventId = saved.id;
-  } catch (logErr) {
+  } catch (logErr: any) {
+    if (logErr?.code === 'P2002' && rawPayload?.id) {
+      return {
+        status: 200,
+        body: { received: true, deduplicated: true, eventId: String(rawPayload.id) },
+      };
+    }
     console.error('[Asaas Webhook] Erro ao gravar auditoria do webhook:', logErr);
   }
 
@@ -390,11 +396,38 @@ export async function processAsaasWebhookEvent(params: {
           return;
         }
 
+        // Split proporcional de principal vs encargos de renegociação (regra idêntica à baixa manual em credit.ts)
+        const installmentUnpaidCents = Math.max(0, freshInstallment.amountCents - freshInstallment.paidCents);
+        const instChargesTotal = freshInstallment.chargesCents || 0;
+        const instPrincipalTotal = freshInstallment.principalCents ?? Math.max(0, freshInstallment.amountCents - instChargesTotal);
+        const instRemainingCharges = Math.max(0, instChargesTotal - (freshInstallment.paidChargesCents || 0));
+        const instPaidPrincipalBefore = Math.max(0, freshInstallment.paidCents - (freshInstallment.paidChargesCents || 0));
+        const instRemainingPrincipal = Math.max(0, instPrincipalTotal - instPaidPrincipalBefore);
+
+        let chargesAllocated = 0;
+        if (instRemainingCharges > 0 && installmentUnpaidCents > 0) {
+          if (nominalValueCents >= installmentUnpaidCents) {
+            chargesAllocated = Math.min(nominalValueCents, instRemainingCharges);
+          } else {
+            chargesAllocated = Math.min(
+              instRemainingCharges,
+              nominalValueCents,
+              Math.round((nominalValueCents * instRemainingCharges) / installmentUnpaidCents)
+            );
+          }
+          if (nominalValueCents - chargesAllocated > instRemainingPrincipal) {
+            chargesAllocated = Math.min(instRemainingCharges, nominalValueCents - instRemainingPrincipal);
+          }
+        }
+        const principalAllocated = Math.max(0, nominalValueCents - chargesAllocated);
+
         const creditPayment = await tx.creditPayment.create({
           data: {
             agreementId: freshAgreement.id,
             companyId,
             amountCents: nominalValueCents,
+            principalPaidCents: principalAllocated,
+            chargesPaidCents: chargesAllocated,
             paymentMethod: paymentData.billingType || 'BOLETO',
             receivedByRole: 'BANK',
             receiverUserId: freshAgreement.sellerId,
@@ -409,6 +442,7 @@ export async function processAsaasWebhookEvent(params: {
         processedPaymentId = creditPayment.id;
 
         const newPaidCents = freshInstallment.paidCents + nominalValueCents;
+        const newPaidChargesCents = (freshInstallment.paidChargesCents || 0) + chargesAllocated;
         const isFullyPaid = newPaidCents >= freshInstallment.amountCents;
 
         await tx.creditPaymentAllocation.create({
@@ -416,6 +450,8 @@ export async function processAsaasWebhookEvent(params: {
             paymentId: creditPayment.id,
             installmentId: freshInstallment.id,
             allocatedCents: nominalValueCents,
+            principalAllocatedCents: principalAllocated,
+            chargesAllocatedCents: chargesAllocated,
           },
         });
 
@@ -423,6 +459,7 @@ export async function processAsaasWebhookEvent(params: {
           where: { id: freshInstallment.id },
           data: {
             paidCents: newPaidCents,
+            paidChargesCents: newPaidChargesCents,
             status: isFullyPaid ? 'PAID' : 'PARTIALLY_PAID',
             paidAt: isFullyPaid ? new Date() : undefined,
           },
@@ -430,26 +467,32 @@ export async function processAsaasWebhookEvent(params: {
 
         const newRemainingCents = Math.max(
           0,
-          freshAgreement.remainingPrincipalCents - nominalValueCents
+          freshAgreement.remainingPrincipalCents - principalAllocated
         );
         const newPaidPrincipalCents =
-          freshAgreement.paidPrincipalCents + nominalValueCents;
+          freshAgreement.paidPrincipalCents + principalAllocated;
+        const newRemainingChargesCents = Math.max(
+          0,
+          (freshAgreement.remainingChargesCents || 0) - chargesAllocated
+        );
+        const isAgreementSettled = newRemainingCents <= 0 && newRemainingChargesCents <= 0;
 
         await tx.creditAgreement.update({
           where: { id: freshAgreement.id },
           data: {
             remainingPrincipalCents: newRemainingCents,
             paidPrincipalCents: newPaidPrincipalCents,
-            status: newRemainingCents <= 0 ? 'SETTLED' : freshAgreement.status,
+            remainingChargesCents: newRemainingChargesCents,
+            status: isAgreementSettled ? 'SETTLED' : freshAgreement.status,
           },
         });
-        if (newRemainingCents <= 0) {
+        if (isAgreementSettled) {
           settledAgreementIdViaWebhook = freshAgreement.id;
         }
 
-        // Comissão do vendedor (10% sobre o principal recebido das parcelas)
+        // Comissão do vendedor (exclusivamente sobre o PRINCIPAL efetivamente pago, nunca sobre encargos/mora)
         const commissionRate = freshAgreement.installmentCommissionRate || 0.1;
-        const commissionCents = Math.round(nominalValueCents * commissionRate);
+        const commissionCents = Math.round(principalAllocated * commissionRate);
         if (commissionCents > 0) {
           await tx.creditCommission.create({
             data: {
@@ -509,45 +552,85 @@ export async function processAsaasWebhookEvent(params: {
         });
       }
 
-      const payment = await prisma.creditPayment.findFirst({
-        where: { externalPaymentId, companyId, isReversed: false },
-        include: { commissions: true },
+      const candidatePayment = await prisma.creditPayment.findFirst({
+        where: { externalPaymentId, companyId },
+        select: { id: true, agreementId: true },
       });
 
-      if (payment) {
-        processedPaymentId = payment.id;
+      if (candidatePayment) {
+        processedPaymentId = candidatePayment.id;
         await prisma.$transaction(async (tx) => {
-          await tx.$queryRaw`SELECT id FROM "CreditAgreement" WHERE id = ${payment.agreementId} FOR UPDATE`;
+          // Lock pessimista no contrato E no pagamento ANTES de ler isReversed e saldos (previne double-reversal)
+          await tx.$queryRaw`SELECT id FROM "CreditAgreement" WHERE id = ${candidatePayment.agreementId} FOR UPDATE`;
+          await tx.$queryRaw`SELECT id FROM "CreditPayment" WHERE id = ${candidatePayment.id} FOR UPDATE`;
 
-          const allocs = await tx.creditPaymentAllocation.findMany({ where: { paymentId: payment.id } });
-          for (const a of allocs) {
+          const freshPayment = await tx.creditPayment.findFirst({
+            where: { id: candidatePayment.id, companyId },
+            include: {
+              agreement: true,
+              commissions: true,
+              allocations: { include: { installment: true } },
+            },
+          });
+
+          if (!freshPayment || freshPayment.isReversed) {
+            return;
+          }
+
+          // Reverter apenas o montante alocado por ESTE pagamento, preservando baixas parciais anteriores
+          for (const a of freshPayment.allocations) {
+            const inst = a.installment;
+            const newPaidCents = Math.max(0, inst.paidCents - a.allocatedCents);
+            const newPaidChargesCents = Math.max(0, (inst.paidChargesCents || 0) - (a.chargesAllocatedCents || 0));
+            const newStatus = newPaidCents <= 0 ? 'PENDING' : 'PARTIALLY_PAID';
             await tx.creditInstallment.update({
-              where: { id: a.installmentId },
-              data: { paidCents: 0, status: 'PENDING', paidAt: null },
+              where: { id: inst.id },
+              data: {
+                paidCents: newPaidCents,
+                paidChargesCents: newPaidChargesCents,
+                status: newStatus,
+                paidAt: null,
+              },
             });
           }
 
+          const reversedChargesCents = Math.min(freshPayment.amountCents, freshPayment.chargesPaidCents || 0);
+          const reversedPrincipalCents = freshPayment.principalPaidCents ?? Math.max(0, freshPayment.amountCents - reversedChargesCents);
+
           await tx.creditAgreement.update({
-            where: { id: payment.agreementId },
+            where: { id: freshPayment.agreementId },
             data: {
-              remainingPrincipalCents: { increment: payment.amountCents },
-              paidPrincipalCents: { decrement: payment.amountCents },
+              remainingPrincipalCents: freshPayment.agreement.remainingPrincipalCents + reversedPrincipalCents,
+              paidPrincipalCents: Math.max(0, freshPayment.agreement.paidPrincipalCents - reversedPrincipalCents),
+              remainingChargesCents: (freshPayment.agreement.remainingChargesCents || 0) + reversedChargesCents,
               status: 'ACTIVE',
             },
           });
 
-          for (const c of payment.commissions) {
-            if (c.status === 'PAID') {
+          for (const c of freshPayment.commissions) {
+            if (c.status === 'PAID' || c.monthlyClosingId) {
+              // Padrão canônico: débito de estorno sempre negativo (-Math.abs)
               await tx.creditCommissionAdjustment.create({
                 data: {
                   companyId,
                   sellerId: c.sellerId,
-                  agreementId: payment.agreementId,
-                  paymentId: payment.id,
+                  agreementId: freshPayment.agreementId,
+                  paymentId: freshPayment.id,
                   commissionId: c.id,
-                  amountCents: c.amountCents,
+                  monthlyClosingId: c.monthlyClosingId || null,
+                  amountCents: -Math.abs(c.amountCents),
                   reason: 'Estorno bancário (PAYMENT_REFUNDED no Asaas).',
                   status: 'PENDING',
+                  idempotencyKey: `asaas_refund_adj_${freshPayment.id}_${c.id}`,
+                },
+              });
+              await tx.creditCommission.update({
+                where: { id: c.id },
+                data: {
+                  isReversed: true,
+                  reversedAt: new Date(),
+                  reversalReason: 'PAYMENT_REFUNDED no Asaas',
+                  status: c.status === 'PAID' ? 'PAID' : 'REVERSED',
                 },
               });
             } else {
@@ -559,7 +642,7 @@ export async function processAsaasWebhookEvent(params: {
           }
 
           await tx.creditPayment.update({
-            where: { id: payment.id },
+            where: { id: freshPayment.id },
             data: { isReversed: true, reversedAt: new Date(), reversalReason: 'Estorno bancário Asaas' },
           });
 

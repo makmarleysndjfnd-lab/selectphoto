@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import { prisma } from '../services/prisma';
 import { GoogleGenAI } from '@google/genai';
 import path from 'path';
-import { authenticateToken, AuthRequest } from '../middleware/authMiddleware';
+import { authenticateToken, AuthRequest, requireAdminOrSupervisor } from '../middleware/authMiddleware';
 import { isExternalServicesDisabled } from '../utils/externalServices';
 import {
   resolveCompanyIntegration,
@@ -1954,7 +1954,7 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
 });
 
 // PUT /api/events/:id/favorite
-router.put('/:id/favorite', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.put('/:id/favorite', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
     const { isFavorite } = req.body;
@@ -1981,7 +1981,7 @@ router.put('/:id/favorite', authenticateToken, async (req: AuthRequest, res: Res
 });
 
 // PUT /api/events/:id/prospect
-router.put('/:id/prospect', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.put('/:id/prospect', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
     const { isProspect } = req.body;
@@ -2009,7 +2009,7 @@ router.put('/:id/prospect', authenticateToken, async (req: AuthRequest, res: Res
 
 // DELETE /api/events/:id
 // Exclui evento comercial / prospecto da empresa com desvinculação segura de custos em transação
-router.delete('/:id', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.delete('/:id', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
   try {
     const eventId = String(req.params.id || '').trim();
     if (!eventId) {
@@ -2062,7 +2062,7 @@ router.delete('/:id', authenticateToken, async (req: AuthRequest, res: Response)
 
 // PATCH /api/events/:id/approve-roi
 // Tratar chamada de aprovação de ROI com regra financeira pendente sem lançamentos fictícios
-router.patch('/:id/approve-roi', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.patch('/:id/approve-roi', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
     const companyId = req.user?.companyId;

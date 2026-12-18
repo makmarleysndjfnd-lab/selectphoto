@@ -293,6 +293,7 @@ router.post(
   '/tariffs',
   authenticateToken,
   requireCapability('INTEGRATION_CONFIG'),
+  requireStepUpAuth,
   async (req: AuthRequest, res: Response) => {
     try {
       const {

@@ -378,6 +378,15 @@ router.get('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       : {};
     const activeBookOnly = req.query.activeBookOnly === 'true';
 
+    const requestedLimit = Number(req.query.limit);
+    const requestedSkip = Number(req.query.skip);
+    const take = Number.isFinite(requestedLimit) && requestedLimit > 0
+      ? Math.min(Math.floor(requestedLimit), 2000)
+      : 1500;
+    const skip = Number.isFinite(requestedSkip) && requestedSkip > 0
+      ? Math.floor(requestedSkip)
+      : undefined;
+
     const clients = await prisma.client.findMany({
       where: { 
         companyId,
@@ -394,10 +403,12 @@ router.get('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       include: { 
         children: true, 
         appointments: true, 
-        assignedSeller: true, 
+        assignedSeller: { select: { id: true, name: true, role: true, active: true, phone: true, teamId: true } }, 
         photographer: { select: { id: true, name: true } },
         batch: { select: { id: true, name: true, status: true } }
-      }
+      },
+      take,
+      ...(skip !== undefined ? { skip } : {}),
     });
 
     const enrichedClients = clients.map((c) => {

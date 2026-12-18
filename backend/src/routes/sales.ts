@@ -2,6 +2,8 @@ import { NextFunction, Response, Router } from 'express';
 import { prisma, Prisma } from '../services/prisma';
 import { v4 as uuidv4 } from 'uuid';
 import { authenticateToken, AuthRequest } from '../middleware/authMiddleware';
+import { publicEndpointLimiter } from '../middleware/securityMiddleware';
+import { toBrtStartOfDay, toBrtEndOfDay } from '../utils/brtDate';
 import { upload, safeUpload, getUploadedFileUrl, removeUploadedFile } from '../middleware/upload';
 import { validateCpf, calculateCreditSchedule, validateCreditSaleRequirements } from '../services/creditService';
 import {
@@ -2083,9 +2085,8 @@ router.get('/history', authenticateToken, async (req: AuthRequest, res: any) => 
       if (match) {
         dateFilter.gte = new Date(`${String(startDate).slice(0, 10)}T00:00:00.000-03:00`);
       } else {
-        const dStart = new Date(startDate);
+        const dStart = toBrtStartOfDay(String(startDate));
         if (!isNaN(dStart.getTime())) {
-          dStart.setHours(0, 0, 0, 0);
           dateFilter.gte = dStart;
         }
       }
@@ -2095,9 +2096,8 @@ router.get('/history', authenticateToken, async (req: AuthRequest, res: any) => 
       if (match) {
         dateFilter.lte = new Date(`${String(endDate).slice(0, 10)}T23:59:59.999-03:00`);
       } else {
-        const dEnd = new Date(endDate);
+        const dEnd = toBrtEndOfDay(String(endDate));
         if (!isNaN(dEnd.getTime())) {
-          dEnd.setHours(23, 59, 59, 999);
           dateFilter.lte = dEnd;
         }
       }
@@ -2105,6 +2105,15 @@ router.get('/history', authenticateToken, async (req: AuthRequest, res: any) => 
     if (Object.keys(dateFilter).length > 0) {
       where.date = dateFilter;
     }
+
+    const requestedHistoryLimit = Number(req.query.limit);
+    const requestedHistorySkip = Number(req.query.skip);
+    const historyTake = Number.isFinite(requestedHistoryLimit) && requestedHistoryLimit > 0
+      ? Math.min(Math.floor(requestedHistoryLimit), 1000)
+      : 500;
+    const historySkip = Number.isFinite(requestedHistorySkip) && requestedHistorySkip > 0
+      ? Math.floor(requestedHistorySkip)
+      : undefined;
 
     const sales = await prisma.sale.findMany({
       where,
@@ -2114,7 +2123,7 @@ router.get('/history', authenticateToken, async (req: AuthRequest, res: any) => 
             batch: { select: { id: true, name: true } },
             photographer: { select: { id: true, name: true } },
             assignedSeller: { select: { id: true, name: true } },
-            timeline: { orderBy: { timestamp: 'asc' } },
+            timeline: { orderBy: { timestamp: 'desc' }, take: 30 },
             appointments: true,
             children: true,
           },
@@ -2135,6 +2144,8 @@ router.get('/history', authenticateToken, async (req: AuthRequest, res: any) => 
         },
       },
       orderBy: { date: 'desc' },
+      take: historyTake,
+      ...(historySkip !== undefined ? { skip: historySkip } : {}),
     });
 
     const enrichedSales = sales.map((s) => ({
@@ -2258,9 +2269,9 @@ router.post('/photos', authenticateToken, async (req: AuthRequest, res: any) => 
 // =======================================================================
 
 // Obter dados mínimos públicos para preenchimento no celular do comprador (sem valores do vendedor)
-router.get('/public/prompt/:token', async (req, res: any) => {
+router.get('/public/prompt/:token', publicEndpointLimiter, async (req, res: any) => {
   try {
-    const prompt = await getPublicBuyerConfirmationPrompt(req.params.token);
+    const prompt = await getPublicBuyerConfirmationPrompt(String(req.params.token || ''));
     res.json(prompt);
   } catch (err: any) {
     const safeErr = sanitizePublicBuyerConfirmationError(err);
@@ -2272,10 +2283,10 @@ router.get('/public/prompt/:token', async (req, res: any) => {
 });
 
 // Envio da resposta de conferência pelo cliente
-router.post('/public/confirm/:token', async (req, res: any) => {
+router.post('/public/confirm/:token', publicEndpointLimiter, async (req, res: any) => {
   try {
     const result = await submitPublicBuyerConfirmation({
-      rawToken: req.params.token,
+      rawToken: String(req.params.token || ''),
       ...req.body,
       deviceFingerprint: req.body.deviceFingerprint || req.body.fingerprint,
       ipAddress: (req.ip || req.socket?.remoteAddress || null) as string | null,

@@ -34,8 +34,29 @@ router.post('/', authenticateToken, (req: AuthRequest, res: Response, next) => {
 // Proxy / Download autenticado e escopado por empresa de arquivos privados
 router.get('/file/:companyId/:filename', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
-    const companyId = req.params.companyId as string;
-    const filename = req.params.filename as string;
+    const rawCompanyId = String(req.params.companyId || '');
+    const rawFilename = String(req.params.filename || '');
+
+    // Sanitização estrita contra Path Traversal (LFI / leitura cross-tenant)
+    if (!/^[a-zA-Z0-9_-]+$/.test(rawCompanyId)) {
+      res.status(400).json({ error: 'Identificador de empresa inválido.' });
+      return;
+    }
+    const safeFilename = path.basename(rawFilename);
+    if (
+      !safeFilename ||
+      safeFilename !== rawFilename ||
+      rawFilename.includes('..') ||
+      rawFilename.includes('/') ||
+      rawFilename.includes('\\') ||
+      rawFilename.includes('\0')
+    ) {
+      res.status(400).json({ error: 'Nome de arquivo inválido.' });
+      return;
+    }
+
+    const companyId = rawCompanyId;
+    const filename = safeFilename;
     const requestedKey = `${companyId}/${filename}`;
     const userRole = req.user?.role;
     const userCompanyId = req.user?.companyId;
@@ -46,8 +67,13 @@ router.get('/file/:companyId/:filename', authenticateToken, async (req: AuthRequ
       return;
     }
 
-    // Se estiver em modo local/mock ou o arquivo existir localmente
-    const localFilePath = path.join(uploadDir, companyId, filename);
+    // Validação de diretório canônico em storage local
+    const companyBaseDir = path.resolve(uploadDir, companyId);
+    const localFilePath = path.resolve(companyBaseDir, filename);
+    if (!localFilePath.startsWith(companyBaseDir + path.sep)) {
+      res.status(400).json({ error: 'Caminho de arquivo não permitido.' });
+      return;
+    }
     if (fs.existsSync(localFilePath)) {
       const ext = path.extname(filename).toLowerCase();
       let contentType = 'application/octet-stream';

@@ -300,9 +300,15 @@ router.post(
 // Leitura pública somente da logo institucional exibida no comprovante QR da venda
 router.get('/public/logo/:companyId/:filename', async (req, res: Response) => {
   try {
-    const companyId = String(req.params.companyId || '').replace(/[^a-zA-Z0-9_-]/g, '');
-    const filename = path.basename(String(req.params.filename || ''));
-    if (!companyId || !filename) {
+    const rawCompanyId = String(req.params.companyId || '');
+    const rawFilename = String(req.params.filename || '');
+    if (!/^[a-zA-Z0-9_-]+$/.test(rawCompanyId)) {
+      res.status(404).json({ error: 'Logo não encontrada.' });
+      return;
+    }
+    const companyId = rawCompanyId;
+    const filename = path.basename(rawFilename);
+    if (!companyId || !filename || filename !== rawFilename || rawFilename.includes('..')) {
       res.status(404).json({ error: 'Logo não encontrada.' });
       return;
     }
@@ -320,7 +326,27 @@ router.get('/public/logo/:companyId/:filename', async (req, res: Response) => {
       return;
     }
 
-    const localFilePath = path.join(uploadDir, companyId, filename);
+    // Segurança P0: valida que o arquivo solicitado é EXATAMENTE a logo oficial configurada da empresa
+    const companyConfig = await getCompanyOperationalConfig(companyId);
+    const configuredLogoUrl = String(companyConfig?.companyLogoUrl || '').trim();
+    const configuredLogoPath = configuredLogoUrl.split('?')[0].split('#')[0];
+    let configuredLogoFilename = path.basename(configuredLogoPath);
+    try {
+      configuredLogoFilename = decodeURIComponent(configuredLogoFilename);
+    } catch {
+      // mantém valor bruto caso não seja percent-encoded
+    }
+    if (!configuredLogoFilename || configuredLogoFilename !== filename) {
+      res.status(404).json({ error: 'Logo não encontrada.' });
+      return;
+    }
+
+    const companyBaseDir = path.resolve(uploadDir, companyId);
+    const localFilePath = path.resolve(companyBaseDir, filename);
+    if (!localFilePath.startsWith(companyBaseDir + path.sep)) {
+      res.status(404).json({ error: 'Logo não encontrada.' });
+      return;
+    }
     if (fs.existsSync(localFilePath)) {
       res.setHeader('Content-Type', contentType);
       res.setHeader('Cache-Control', 'public, max-age=3600');

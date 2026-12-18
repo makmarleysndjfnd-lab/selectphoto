@@ -12,7 +12,11 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
   }
   // Control referrer information
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  // Basic content security policy
+  // Basic content security policy (rotas HTML públicas podem sobrescrever com nonce próprio)
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+  );
   res.setHeader('X-XSS-Protection', '0');
   
   next();
@@ -89,6 +93,20 @@ export const generalApiLimiter = createRateLimiter({
   windowMs: 60 * 1000, // 1 minute
   maxRequests: 300, // 300 requests per minute
   message: 'Limite de requisições excedido. Aguarde um instante.',
+  skipInTest: true,
+});
+
+export const publicEndpointLimiter = createRateLimiter({
+  windowMs: 60 * 1000, // 1 minute
+  maxRequests: 60, // 60 requests per minute per IP
+  message: 'Muitas requisições neste link público. Aguarde um instante.',
+  skipInTest: true,
+});
+
+export const webhookRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000, // 1 minute
+  maxRequests: 180, // 180 requests per minute per IP
+  message: 'Limite de requisições de webhook excedido.',
   skipInTest: true,
 });
 

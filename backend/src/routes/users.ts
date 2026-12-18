@@ -1029,8 +1029,24 @@ router.delete('/:id', authenticateToken, requireAdmin, async (req: AuthRequest, 
       return res.status(403).json({ error: 'Forbidden: COMPANY_ADMIN cannot delete SUPER_ADMIN' });
     }
     
-    await prisma.user.delete({ where: { id: id as string } });
-    res.json({ message: 'User deleted successfully' });
+    try {
+      await prisma.user.delete({ where: { id: id as string } });
+      res.json({ message: 'User deleted successfully' });
+    } catch (delErr: any) {
+      if (delErr?.code === 'P2003') {
+        // Usuário possui histórico operacional/financeiro: realiza soft-delete (desativação) para preservar auditoria
+        await prisma.user.update({
+          where: { id: id as string },
+          data: { active: false },
+        });
+        res.json({
+          message: 'Usuário desativado (possui histórico financeiro/operacional vinculado).',
+          softDeleted: true,
+        });
+        return;
+      }
+      throw delErr;
+    }
   } catch (error) {
     res.status(500).json({ error: 'Failed to delete user' });
   }

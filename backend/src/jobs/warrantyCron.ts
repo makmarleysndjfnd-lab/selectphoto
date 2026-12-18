@@ -3,6 +3,7 @@ import { prisma } from '../services/prisma';
 import { sendPushNotification } from '../utils/firebaseConfig';
 import { s3 } from '../middleware/upload';
 import { DeleteObjectCommand } from '@aws-sdk/client-s3';
+import { toBrtStartOfDay } from '../utils/brtDate';
 
 // This function checks the cars and generates notifications
 export const checkWarranties = async () => {
@@ -19,12 +20,11 @@ export const checkWarranties = async () => {
       }
     });
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0); // Normalize to midnight
+    const today = toBrtStartOfDay(new Date());
 
-    // Get all admin users to send them notifications
+    // Get all admin users (filtered per-company below to enforce strict multi-tenant isolation)
     const admins = await prisma.user.findMany({
-      where: { role: 'ADMIN' }
+      where: { role: 'ADMIN', active: true }
     });
 
     for (const car of cars) {
@@ -40,8 +40,7 @@ export const checkWarranties = async () => {
           const month = parseInt(match[2], 10) - 1; // 0-indexed
           const year = parseInt(match[3], 10);
           
-          const targetDate = new Date(year, month, day);
-          targetDate.setHours(0, 0, 0, 0);
+          const targetDate = toBrtStartOfDay(`${match[3]}-${match[2]}-${match[1]}`);
           
           const diffTime = targetDate.getTime() - today.getTime();
           const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
@@ -51,7 +50,9 @@ export const checkWarranties = async () => {
             const title = `Aviso de Manutenção: ${car.plate}`;
             const message = `A manutenção/troca do veículo ${car.plate} (${car.model}) vence ${statusText} (${match[1]}/${match[2]}/${match[3]}).`;
             
-            const recipients = [...admins];
+            const recipients = car.companyId
+              ? admins.filter(a => a.companyId === car.companyId)
+              : [];
             if (car.currentUser) {
               if (!recipients.some(a => a.id === car.currentUser!.id)) {
                 recipients.push(car.currentUser);
@@ -99,12 +100,15 @@ export const checkWarranties = async () => {
             where: {
               title,
               message,
+              ...(car.companyId ? { companyId: car.companyId } : {}),
             },
             orderBy: { createdAt: 'desc' }
           });
           
           if (!lastNotification) {
-            const recipients = [...admins];
+            const recipients = car.companyId
+              ? admins.filter(a => a.companyId === car.companyId)
+              : [];
             if (car.currentUser && !recipients.some(a => a.id === car.currentUser!.id)) {
               recipients.push(car.currentUser);
             }
@@ -224,18 +228,17 @@ export const checkOverdueKmRequests = async () => {
 
     if (pendingRequests.length > 0) {
       const admins = await prisma.user.findMany({
-        where: { role: 'ADMIN' }
+        where: { role: 'ADMIN', active: true }
       });
 
       for (const req of pendingRequests) {
+        const targetCompanyId = req.companyId || req.recipient?.companyId || null;
+        if (!targetCompanyId) continue;
+        const companyAdmins = admins.filter(a => a.companyId === targetCompanyId);
         const title = `Atraso no KM: ${req.recipient.name}`;
         const message = `O funcionário ${req.recipient.name} está há mais de 2 dias sem preencher o KM. O aplicativo dele foi bloqueado.`;
         
-        // Ensure we don't spam the admins every day for the same overdue request
-        // Create an info notification for admins
-        const adminAlertKey = `OVERDUE_KM_${req.id}`;
-        
-        for (const admin of admins) {
+        for (const admin of companyAdmins) {
           const alreadyAlerted = await prisma.notification.findFirst({
             where: {
               title,

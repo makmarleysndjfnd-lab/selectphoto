@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
 import { spawnSync } from 'child_process';
+import crypto from 'crypto';
 
 const isTestRuntime =
   process.env.NODE_ENV === 'test' ||
@@ -56,7 +57,13 @@ const port = process.env.PORT || 3000;
 app.set('trust proxy', 1);
 
 import { requestLogger } from './middleware/requestLogger';
-import { securityHeaders, generalApiLimiter, centralErrorHandler } from './middleware/securityMiddleware';
+import {
+  securityHeaders,
+  generalApiLimiter,
+  publicEndpointLimiter,
+  centralErrorHandler,
+} from './middleware/securityMiddleware';
+import { authenticateToken } from './middleware/authMiddleware';
 import { isExternalServicesDisabled } from './utils/externalServices';
 import { initDatabaseClassification } from './utils/initDatabaseClassification';
 import { disconnectPrisma } from './services/prisma';
@@ -96,8 +103,34 @@ app.use(
   })
 );
 
-// Limite JSON padrão reduzido para 2MB para proteção contra DoS
-app.use(express.json({ limit: '2mb' }));
+// Limite JSON padrão de 2MB para proteção contra DoS/OOM.
+// Rotas autenticadas que transmitem lotes de fichas / assinaturas base64 recebem parser maior
+// SOMENTE após autenticação JWT (evitando tanto bloqueio 413 quanto OOM pré-autenticação).
+const defaultJsonParser = express.json({ limit: '2mb' });
+const largeJson50mbParser = express.json({ limit: '50mb' });
+const largeJson20mbParser = express.json({ limit: '20mb' });
+
+function authenticatedLargeJson(
+  largeParser: express.RequestHandler,
+  isPublicSubpath?: (path: string) => boolean
+): express.RequestHandler {
+  return (req, res, next) => {
+    if (isPublicSubpath && isPublicSubpath(req.path)) {
+      defaultJsonParser(req, res, next);
+      return;
+    }
+    const contentLength = Number(req.headers['content-length'] || 0);
+    if (contentLength > 2 * 1024 * 1024 || req.headers['transfer-encoding']) {
+      authenticateToken(req as any, res, (authErr?: any) => {
+        if (authErr) return next(authErr);
+        if (res.headersSent) return;
+        largeParser(req, res, next);
+      });
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  };
+}
 
 app.get('/health', (req, res) => {
   res.json({
@@ -146,11 +179,14 @@ import { initBackupCron } from './jobs/backupCron';
 import { initAsaasQueueCron } from './jobs/asaasQueueCron';
 import { initMonthlyCreditClosingCron } from './jobs/monthlyCreditClosingCron';
 
-// Limite JSON aumentado (50MB) especificamente para rotas que transmitem lotes de fichas / assinaturas base64
-app.use('/api/clients', express.json({ limit: '50mb' }), clientRoutes);
-app.use('/api/sales', express.json({ limit: '50mb' }), salesRoutes);
-app.use('/api/credit', express.json({ limit: '20mb' }), creditRoutes);
-app.use('/api/advances', express.json({ limit: '20mb' }), advancesRoutes);
+// Limite JSON aumentado (50MB/20MB) apenas após autenticação JWT nas rotas de lote/base64
+app.use('/api/clients', authenticatedLargeJson(largeJson50mbParser), clientRoutes);
+app.use('/api/sales', authenticatedLargeJson(largeJson50mbParser, (p) => p.startsWith('/public/')), salesRoutes);
+app.use('/api/credit', authenticatedLargeJson(largeJson20mbParser, (p) => p.startsWith('/webhooks/')), creditRoutes);
+app.use('/api/advances', authenticatedLargeJson(largeJson20mbParser), advancesRoutes);
+
+// Parser padrão de 2MB para todas as demais rotas
+app.use(defaultJsonParser);
 
 app.use('/api/auth', authRoutes);
 app.use('/api/teams', teamRoutes);
@@ -179,7 +215,15 @@ app.use('/api/owner', ownerBillingRoutes);
 app.use('/api/owner', ownerRoutes);
 app.use('/api/support', supportRoutes);
 app.use('/api/owner/support', ownerSupportRoutes);
-app.use('/api/owner', ownerSupportRoutes);
+// Compatibilidade retroativa para rotas legadas sob /api/owner/{continuity,tickets,metrics,alerts,grants}
+// sem interceptar 404s de outros caminhos /api/owner/* com 403 FORBIDDEN_CAPABILITY
+app.use('/api/owner', (req, res, next) => {
+  if (/^\/(continuity|tickets|metrics|alerts|grants)(\/|$)/.test(req.path)) {
+    ownerSupportRoutes(req, res, next);
+    return;
+  }
+  next();
+});
 
 // Redirecionamentos diretos de conformidade pública (Google Play Data Safety e Apple App Store)
 app.get('/account-deletion-info', (_req, res) => {
@@ -193,11 +237,16 @@ app.get('/privacy-policy', (_req, res) => {
 app.use('/legal', express.static(path.join(__dirname, '../public/legal')));
 
 // Página pública web de conferência de compra pelo cliente (Etapa 1 QR Code)
-app.get('/confirmar-compra/:token', async (req, res) => {
-  const token = req.params.token;
+app.get('/confirmar-compra/:token', publicEndpointLimiter, async (req, res) => {
+  const token = String(req.params.token || '');
+  const scriptNonce = crypto.randomBytes(16).toString('base64');
+  res.setHeader(
+    'Content-Security-Policy',
+    `default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'nonce-${scriptNonce}'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'`
+  );
   try {
     const prompt = await getPublicBuyerConfirmationPrompt(token);
-    const html = renderPublicBuyerConfirmationHtml({ token, prompt });
+    const html = renderPublicBuyerConfirmationHtml({ token, prompt, scriptNonce });
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(html);
   } catch (err: any) {
@@ -206,14 +255,15 @@ app.get('/confirmar-compra/:token', async (req, res) => {
       token,
       errorMessage: safeErr.message,
       errorCode: safeErr.code,
+      scriptNonce,
     });
     res.status(safeErr.status).setHeader('Content-Type', 'text/html; charset=utf-8').send(html);
   }
 });
 
 // Envio web direto de conferência de compra pelo cliente
-app.post('/confirmar-compra/:token', async (req, res) => {
-  const token = req.params.token;
+app.post('/confirmar-compra/:token', publicEndpointLimiter, async (req, res) => {
+  const token = String(req.params.token || '');
   try {
     const result = await submitPublicBuyerConfirmation({
       rawToken: token,

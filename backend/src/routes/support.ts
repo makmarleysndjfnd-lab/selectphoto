@@ -32,7 +32,10 @@ router.post('/tickets', async (req: AuthRequest, res: Response): Promise<void> =
       return;
     }
 
-    const companyId = user.companyId || req.body.companyId;
+    const companyId =
+      user.role === 'SUPER_ADMIN'
+        ? (req.body.companyId || user.companyId)
+        : user.companyId;
     if (!companyId) {
       res.status(400).json({ error: 'Identificador da empresa é obrigatório.' });
       return;

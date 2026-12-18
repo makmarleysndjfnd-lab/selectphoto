@@ -1045,10 +1045,23 @@ router.get('/daily/:sellerId', authenticateToken, async (req: AuthRequest, res: 
 // Submit Daily Closing
 router.post('/daily', authenticateToken, async (req: AuthRequest, res: Response) => {
     try {
-        const { sellerId, date } = req.body;
+        const { sellerId, date, idempotencyKey: bodyIdempotencyKey } = req.body;
+        const rawIdempotencyKey = bodyIdempotencyKey || req.headers['x-idempotency-key'];
+        const idempotencyKey = typeof rawIdempotencyKey === 'string' && rawIdempotencyKey.trim().length > 0
+          ? rawIdempotencyKey.trim().slice(0, 128)
+          : null;
         const userCompanyId = req.user?.companyId;
         if (!userCompanyId && req.user?.role !== 'SUPER_ADMIN') {
           return res.status(403).json({ error: 'Empresa não identificada' });
+        }
+
+        if (idempotencyKey) {
+            const existingClosing = await prisma.dailyClosing.findUnique({
+                where: { idempotencyKey },
+            });
+            if (existingClosing) {
+                return res.status(200).json({ ...existingClosing, deduplicated: true });
+            }
         }
 
         if (userCompanyId) {
@@ -1147,18 +1160,31 @@ router.post('/daily', authenticateToken, async (req: AuthRequest, res: Response)
         const commAmt = Number((aVistaCommission + crediarioDownPaymentCommission).toFixed(2));
         const netRepasse = Number((cashVal - commAmt).toFixed(2));
 
-        const closing = await prisma.dailyClosing.create({
-            data: {
-                sellerId,
-                totalSalesValue: totalSalesVal,
-                cashValue: cashVal,
-                pixValue: pixVal,
-                debitValue: debitVal,
-                creditValue: creditVal,
-                commission: commAmt,
-                repasseDebt: netRepasse
+        let closing;
+        try {
+            closing = await prisma.dailyClosing.create({
+                data: {
+                    sellerId,
+                    companyId: userCompanyId || null,
+                    idempotencyKey,
+                    totalSalesValue: Number(totalSalesVal.toFixed(2)),
+                    cashValue: Number(cashVal.toFixed(2)),
+                    pixValue: Number(pixVal.toFixed(2)),
+                    debitValue: Number(debitVal.toFixed(2)),
+                    creditValue: Number(creditVal.toFixed(2)),
+                    commission: commAmt,
+                    repasseDebt: netRepasse
+                }
+            });
+        } catch (createErr: any) {
+            if (createErr?.code === 'P2002' && idempotencyKey) {
+                const existingClosing = await prisma.dailyClosing.findUnique({ where: { idempotencyKey } });
+                if (existingClosing) {
+                    return res.status(200).json({ ...existingClosing, deduplicated: true });
+                }
             }
-        });
+            throw createErr;
+        }
 
         res.status(201).json(closing);
     } catch (error: any) {

@@ -2,6 +2,8 @@ import { Router, Response } from 'express';
 import { randomUUID } from 'crypto';
 import { prisma, Prisma } from '../services/prisma';
 import { authenticateToken, AuthRequest, requireAdminOrSupervisor } from '../middleware/authMiddleware';
+import { webhookRateLimiter } from '../middleware/securityMiddleware';
+import { getBrtDateString, toBrtEndOfDay } from '../utils/brtDate';
 import { calculateCreditSchedule, validateCpf } from '../services/creditService';
 import {
   getCompanyAsaasConfig,
@@ -153,11 +155,9 @@ router.get('/overview', authenticateToken, requireCreditAccess, async (req: Auth
     }
     if (startDate || endDate) {
       wherePayments.paidAt = {};
-      if (startDate) wherePayments.paidAt.gte = new Date(startDate);
+      if (startDate) wherePayments.paidAt.gte = startDate.length <= 10 ? toBrtStartOfDay(startDate) : new Date(startDate);
       if (endDate) {
-        const end = new Date(endDate);
-        if (endDate.length <= 10) end.setHours(23, 59, 59, 999);
-        wherePayments.paidAt.lte = end;
+        wherePayments.paidAt.lte = endDate.length <= 10 ? toBrtEndOfDay(endDate) : new Date(endDate);
       }
     }
 
@@ -349,14 +349,10 @@ router.get('/sellers-summary', authenticateToken, requireAdminOrSupervisor, asyn
       if (startDate || endDate) {
         agreementWhere.createdAt = {};
         if (startDate) {
-          agreementWhere.createdAt.gte = new Date(startDate);
+          agreementWhere.createdAt.gte = startDate.length <= 10 ? toBrtStartOfDay(startDate) : new Date(startDate);
         }
         if (endDate) {
-          const end = new Date(endDate);
-          if (endDate.length <= 10) {
-            end.setHours(23, 59, 59, 999);
-          }
-          agreementWhere.createdAt.lte = end;
+          agreementWhere.createdAt.lte = endDate.length <= 10 ? toBrtEndOfDay(endDate) : new Date(endDate);
         }
       }
 
@@ -425,7 +421,9 @@ router.get('/sellers-summary', authenticateToken, requireAdminOrSupervisor, asyn
       }
 
       const comissaoLiberadaCents = s.creditCommissions.reduce((sum: number, c: { amountCents: number }) => sum + c.amountCents, 0);
-      const comissaoPendenteAjustesCents = s.creditCommissionAdjustments.reduce((sum: number, adj: { amountCents: number }) => sum + adj.amountCents, 0);
+      // Ajustes de estorno podem estar armazenados como negativos (-Math.abs) ou legados positivos;
+      // usamos Math.abs para garantir que o débito seja SEMPRE descontado, nunca somado.
+      const comissaoPendenteAjustesCents = s.creditCommissionAdjustments.reduce((sum: number, adj: { amountCents: number }) => sum + Math.abs(adj.amountCents), 0);
       const comissaoLiquidaPagarCents = Math.max(0, comissaoLiberadaCents - comissaoPendenteAjustesCents);
 
       const totalRemainingPrincipal = Number((saldoAReceberCents / 100).toFixed(2));
@@ -538,15 +536,14 @@ router.get('/agreements', authenticateToken, requireCreditAccess, async (req: Au
       ];
     }
 
-    // Filtros de período refinados
+    // Filtros de período refinados (âncora BRT America/Sao_Paulo -03:00)
     if (dateFilterType && (startDate || endDate)) {
-      const start = startDate ? new Date(startDate) : undefined;
+      const start = startDate
+        ? (startDate.length <= 10 ? toBrtStartOfDay(startDate) : new Date(startDate))
+        : undefined;
       let end: Date | undefined;
       if (endDate) {
-        end = new Date(endDate);
-        if (endDate.length <= 10) {
-          end.setHours(23, 59, 59, 999);
-        }
+        end = endDate.length <= 10 ? toBrtEndOfDay(endDate) : new Date(endDate);
       }
 
       if (dateFilterType === 'DUE_DATE') {
@@ -613,6 +610,8 @@ router.get('/agreements', authenticateToken, requireCreditAccess, async (req: Au
         },
       },
       orderBy: { createdAt: 'desc' },
+      take: Math.min(Math.max(Number(req.query.limit) || 500, 1), 1500),
+      ...(Number(req.query.skip) > 0 ? { skip: Math.floor(Number(req.query.skip)) } : {}),
     });
 
     const now = new Date();
@@ -2628,6 +2627,20 @@ router.post('/payments/:id/reverse', authenticateToken, requireAdminOrSupervisor
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      // Primeiro localiza apenas os IDs para adquirir bloqueio pessimista ANTES de ler saldos/isReversed
+      const paymentRef = await tx.creditPayment.findFirst({
+        where: { id: paymentId, companyId },
+        select: { id: true, agreementId: true },
+      });
+
+      if (!paymentRef) {
+        throw { status: 404, message: 'Recebimento não encontrado' };
+      }
+
+      // Bloqueio pessimista no contrato E no pagamento ANTES da leitura do snapshot
+      await tx.$queryRawUnsafe('SELECT id FROM "CreditAgreement" WHERE id = $1 FOR UPDATE', paymentRef.agreementId);
+      await tx.$queryRawUnsafe('SELECT id FROM "CreditPayment" WHERE id = $1 FOR UPDATE', paymentRef.id);
+
       const payment = await tx.creditPayment.findFirst({
         where: { id: paymentId, companyId },
         include: {
@@ -2644,9 +2657,6 @@ router.post('/payments/:id/reverse', authenticateToken, requireAdminOrSupervisor
       if (payment.isReversed) {
         return { success: true, alreadyReversed: true, remainingPrincipal: (payment.agreement.remainingPrincipalCents / 100) };
       }
-
-      // Bloqueio pessimista no contrato
-      await tx.$queryRawUnsafe('SELECT id FROM "CreditAgreement" WHERE id = $1 FOR UPDATE', payment.agreementId);
 
       // Reverter cada alocação nas parcelas (principal e encargos separados)
       for (const alloc of payment.allocations) {
@@ -3331,6 +3341,8 @@ async function handleSellerPortfolio(req: AuthRequest, res: Response) {
         },
       },
       orderBy: { createdAt: 'desc' },
+      take: Math.min(Math.max(Number(req.query.limit) || 500, 1), 1500),
+      ...(Number(req.query.skip) > 0 ? { skip: Math.floor(Number(req.query.skip)) } : {}),
     });
 
     const now = new Date();
@@ -3472,6 +3484,8 @@ async function handleSellerPortfolio(req: AuthRequest, res: Response) {
     const adjustments = await prisma.creditCommissionAdjustment.findMany({
       where: { companyId, sellerId: targetSellerId },
       orderBy: { createdAt: 'desc' },
+      take: Math.min(Math.max(Number(req.query.limit) || 500, 1), 1500),
+      ...(Number(req.query.skip) > 0 ? { skip: Math.floor(Number(req.query.skip)) } : {}),
     });
 
     const releasedCents = commissions.filter((c) => c.status === 'RELEASED' && !c.isReversed).reduce((sum, c) => sum + c.amountCents, 0);
@@ -3582,7 +3596,7 @@ router.get('/seller/my-portfolio', authenticateToken, requireCreditAccess, handl
  * POST /api/credit/commissions/pay
  * Liquidação de lote de comissões liberadas do vendedor com compensação de ajustes
  */
-router.post('/commissions/pay', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+async function handlePayCreditCommissions(req: AuthRequest, res: Response): Promise<void> {
   try {
     const companyId = req.user?.companyId;
     const authorId = req.user?.id;
@@ -3612,10 +3626,36 @@ router.post('/commissions/pay', authenticateToken, requireAdminOrSupervisor, asy
       return;
     }
 
-    const payoutId = `payout_${Date.now()}_${Math.random().toString(36).substring(7)}`;
+    const cleanIdempotencyKey = typeof idempotencyKey === 'string' && idempotencyKey.trim().length > 0
+      ? idempotencyKey.trim()
+      : null;
+
+    if (cleanIdempotencyKey) {
+      const alreadyPaid = await prisma.creditCommission.findMany({
+        where: { companyId, payoutId: cleanIdempotencyKey, status: 'PAID' },
+      });
+      if (alreadyPaid.length > 0) {
+        const grossCents = alreadyPaid.reduce((s, c) => s + c.amountCents, 0);
+        res.json({
+          success: true,
+          deduplicated: true,
+          payoutId: cleanIdempotencyKey,
+          grossAmount: Number((grossCents / 100).toFixed(2)),
+          commissionsPaidCount: alreadyPaid.length,
+        });
+        return;
+      }
+    }
+
+    const payoutId = cleanIdempotencyKey || `payout_${Date.now()}_${Math.random().toString(36).substring(7)}`;
 
     const result = await prisma.$transaction(async (tx) => {
-      // Bloqueio pessimista nas comissões
+      // Bloqueio pessimista real (FOR UPDATE) nas comissões selecionadas e no vendedor
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${sellerId} FOR UPDATE`;
+      for (const cid of ids) {
+        await tx.$queryRaw`SELECT id FROM "CreditCommission" WHERE id = ${cid} AND "companyId" = ${companyId} FOR UPDATE`;
+      }
+
       const commissions = await tx.creditCommission.findMany({
         where: {
           id: { in: ids },
@@ -3655,7 +3695,10 @@ router.post('/commissions/pay', authenticateToken, requireAdminOrSupervisor, asy
 
       for (const adj of pendingAdjustments) {
         if (remainingCommissionToOffset <= 0) break;
-        if (remainingCommissionToOffset >= adj.amountCents) {
+        // Normaliza com Math.abs: ajustes de estorno são gravados negativos (-Math.abs)
+        const debitCents = Math.abs(adj.amountCents);
+        if (debitCents <= 0) continue;
+        if (remainingCommissionToOffset >= debitCents) {
           await tx.creditCommissionAdjustment.update({
             where: { id: adj.id },
             data: {
@@ -3664,8 +3707,8 @@ router.post('/commissions/pay', authenticateToken, requireAdminOrSupervisor, asy
               appliedAt: new Date(),
             },
           });
-          remainingCommissionToOffset -= adj.amountCents;
-          totalAdjustedCents += adj.amountCents;
+          remainingCommissionToOffset -= debitCents;
+          totalAdjustedCents += debitCents;
         }
       }
 
@@ -3710,11 +3753,13 @@ router.post('/commissions/pay', authenticateToken, requireAdminOrSupervisor, asy
     console.error('Error paying credit commissions:', error);
     res.status(500).json({ error: error.message || 'Erro ao registrar pagamento de comissões' });
   }
-});
+}
+
+router.post('/commissions/pay', authenticateToken, requireAdminOrSupervisor, handlePayCreditCommissions);
 
 /**
  * POST /api/credit/commissions/:id/pay
- * Rota compatível com chamada unitária do mobile
+ * Rota compatível com chamada unitária do mobile (sem re-dispatch recursivo)
  */
 router.post('/commissions/:id/pay', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
   const companyId = req.user?.companyId;
@@ -3732,9 +3777,12 @@ router.post('/commissions/:id/pay', authenticateToken, requireAdminOrSupervisor,
     res.status(404).json({ error: 'Comissão não encontrada' });
     return;
   }
-  req.body.sellerId = commission.sellerId;
-  req.body.commissionIds = [commission.id];
-  (router as any).handle(req, res, () => {});
+  req.body = {
+    ...(req.body || {}),
+    sellerId: commission.sellerId,
+    commissionIds: [commission.id],
+  };
+  await handlePayCreditCommissions(req, res);
 });
 
 /**
@@ -4284,14 +4332,24 @@ router.post('/asaas/config', authenticateToken, requireAdminOrSupervisor, async 
  * POST /api/credit/agreements/:id/emit-asaas
  * Emissão sob demanda de cobranças bancárias no Asaas para um contrato (Admin)
  */
+const activeAsaasEmissions = new Set<string>();
+
 router.post('/agreements/:id/emit-asaas', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+  const agreementId = req.params.id as string;
+  const companyId = req.user?.companyId;
+  if (!companyId) {
+    res.status(403).json({ error: 'Empresa não identificada' });
+    return;
+  }
+
+  const emissionLockKey = `${companyId}:${agreementId}`;
+  if (activeAsaasEmissions.has(emissionLockKey)) {
+    res.status(409).json({ error: 'Já existe uma emissão de boletos em andamento para este contrato. Aguarde alguns segundos.' });
+    return;
+  }
+  activeAsaasEmissions.add(emissionLockKey);
+
   try {
-    const agreementId = req.params.id as string;
-    const companyId = req.user?.companyId;
-    if (!companyId) {
-      res.status(403).json({ error: 'Empresa não identificada' });
-      return;
-    }
 
     const config = await getCompanyAsaasConfig(companyId);
     if (config.mode === 'DISABLED') {
@@ -4342,7 +4400,7 @@ router.post('/agreements/:id/emit-asaas', authenticateToken, requireAdminOrSuper
         customerExternalId,
         billingType: 'UNDEFINED',
         value: unpaidCents / 100.0,
-        dueDate: new Date(inst.dueDate).toISOString().split('T')[0],
+        dueDate: getBrtDateString(inst.dueDate),
         description: `Parcela ${inst.installmentNumber}/${agreement.installmentsCount} - Contrato ${agreement.buyerName}`,
         externalReference: inst.id,
       });
@@ -4378,6 +4436,8 @@ router.post('/agreements/:id/emit-asaas', authenticateToken, requireAdminOrSuper
   } catch (err: any) {
     console.error('Error emitting Asaas charges:', err);
     res.status(500).json({ error: err.message || 'Erro ao emitir cobranças no Asaas' });
+  } finally {
+    activeAsaasEmissions.delete(emissionLockKey);
   }
 });
 
@@ -4395,6 +4455,8 @@ router.get('/asaas/duplicate-alerts', authenticateToken, requireAdminOrSuperviso
         installment: { select: { installmentNumber: true, amountCents: true, dueDate: true } },
       },
       orderBy: { createdAt: 'desc' },
+      take: Math.min(Math.max(Number(req.query.limit) || 500, 1), 1500),
+      ...(Number(req.query.skip) > 0 ? { skip: Math.floor(Number(req.query.skip)) } : {}),
     });
     res.json(alerts);
   } catch (err: any) {
@@ -4705,7 +4767,7 @@ router.post('/asaas/duplicate-alerts/:id/resolve', authenticateToken, requireAdm
  * Webhook oficial do Asaas com autenticação estrita, trava pessimista,
  * releitura de saldos atualizados dentro da transação e máquina de estados idempotente
  */
-router.post('/webhooks/asaas', async (req, res) => {
+router.post('/webhooks/asaas', webhookRateLimiter, async (req, res) => {
   const tokenHeader = (req.headers['asaas-access-token'] || req.headers['asaas-webhook-token']) as string | undefined;
   const result = await processAsaasWebhookEvent({
     tokenHeader,

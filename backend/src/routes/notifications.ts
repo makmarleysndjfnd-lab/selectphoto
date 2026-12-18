@@ -192,8 +192,11 @@ router.post('/:id/action', authenticateToken, async (req: AuthRequest, res: Resp
         });
 
         if (actionType === 'COST_APPROVE' && actionData.nextOilChangeKm && actionData.carId) {
-          await prisma.car.update({
-            where: { id: actionData.carId },
+          await prisma.car.updateMany({
+            where: {
+              id: actionData.carId,
+              ...(userCompanyId ? { companyId: userCompanyId } : {}),
+            },
             data: { nextOilChangeKm: actionData.nextOilChangeKm }
           });
         }

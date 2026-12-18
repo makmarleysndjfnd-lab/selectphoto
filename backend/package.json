@@ -1,11 +1,11 @@
 {
   "name": "backend",
   "version": "1.0.8",
-  "main": "index.js",
+  "main": "dist/index.js",
   "scripts": {
     "test": "node scripts/run-tests.js",
     "dev": "tsx watch src/index.ts",
-    "build": "npx prisma generate && npx tsc && node scripts/verify-dist-sync.js",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && npx prisma generate && npx tsc && node scripts/verify-dist-sync.js",
     "check-dist": "node scripts/verify-dist-sync.js",
     "migrate:deploy": "npx prisma migrate deploy",
     "start": "npx prisma migrate deploy && node dist/index.js"
@@ -22,7 +22,6 @@
     "@aws-sdk/s3-request-presigner": "^3.1079.0",
     "@google/genai": "^2.8.0",
     "@prisma/client": "^6.19.3",
-    "@types/uuid": "^10.0.0",
     "bcrypt": "^6.0.0",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",

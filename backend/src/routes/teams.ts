@@ -78,8 +78,11 @@ router.delete('/:id', authenticateToken, requireAdmin, async (req: AuthRequest, 
     if (!existing || existing.companyId !== req.user?.companyId) {
       return res.status(404).json({ error: 'Team not found' });
     }
-    await prisma.team.delete({
-      where: { id: id as string }
+    await prisma.$transaction(async (tx) => {
+      await tx.user.updateMany({ where: { teamId: id as string }, data: { teamId: null } });
+      await tx.client.updateMany({ where: { teamId: id as string }, data: { teamId: null } });
+      await tx.cost.updateMany({ where: { teamId: id as string }, data: { teamId: null } });
+      await tx.team.delete({ where: { id: id as string } });
     });
     res.status(204).send();
   } catch (error) {
