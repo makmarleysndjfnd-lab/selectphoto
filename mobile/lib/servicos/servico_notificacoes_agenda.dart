@@ -163,6 +163,7 @@ class ServicoNotificacoesAgenda {
   final FutureOr<String?> Function()? _ianaTimeZoneProvider;
 
   bool _inicializado = false;
+  Future<void>? _initFuture;
   bool _isUsingFallback = false;
   String? _resolvedTimeZoneName;
 
@@ -173,23 +174,50 @@ class ServicoNotificacoesAgenda {
   Map<String, ItemAgendadoAtivo> get agendadosAtivos =>
       Map.unmodifiable(_agendadosAtivos);
 
+  /// Gera ID de notificação determinístico entre reinícios da VM Dart (FNV-1a 32-bit).
+  static int deterministicNotificationId(String key) {
+    int hash = 0x811c9dc5;
+    for (int i = 0; i < key.length; i++) {
+      hash ^= key.codeUnitAt(i);
+      hash = (hash * 0x01000193) & 0x7fffffff;
+    }
+    return hash % 1000000;
+  }
+
   Future<void> inicializar({
     void Function(NotificationResponse)? onDidReceiveNotificationResponse,
-  }) async {
-    if (_inicializado) return;
-
-    await _configurarFusoHorario();
-
-    const androidSettings =
-        AndroidInitializationSettings('@mipmap/ic_launcher');
-    const initSettings = InitializationSettings(android: androidSettings);
-
-    await _wrapper.initialize(
-      initSettings,
+  }) {
+    if (_inicializado) return Future.value();
+    _initFuture ??= _executarInicializacao(
       onDidReceiveNotificationResponse: onDidReceiveNotificationResponse,
     );
+    return _initFuture!;
+  }
 
-    _inicializado = true;
+  Future<void> _executarInicializacao({
+    void Function(NotificationResponse)? onDidReceiveNotificationResponse,
+  }) async {
+    try {
+      await _configurarFusoHorario();
+
+      const androidSettings =
+          AndroidInitializationSettings('@mipmap/ic_launcher');
+      const darwinSettings = DarwinInitializationSettings();
+      const initSettings = InitializationSettings(
+        android: androidSettings,
+        iOS: darwinSettings,
+      );
+
+      await _wrapper.initialize(
+        initSettings,
+        onDidReceiveNotificationResponse: onDidReceiveNotificationResponse,
+      );
+
+      _inicializado = true;
+    } catch (_) {
+      _initFuture = null;
+      rethrow;
+    }
   }
 
   Future<void> _configurarFusoHorario() async {
@@ -349,10 +377,12 @@ class ServicoNotificacoesAgenda {
       List<Map<String, dynamic>> clientes) async {
     await inicializar();
 
+    final activeIdsInSnapshot = <String>{};
     for (final cliente in clientes) {
       final dataStr = cliente['appointmentDate']?.toString();
       final clienteId = cliente['id']?.toString() ?? '';
       if (dataStr == null || dataStr.isEmpty || clienteId.isEmpty) continue;
+      activeIdsInSnapshot.add(clienteId);
 
       final dataHora = DateTime.tryParse(dataStr);
       if (dataHora == null || dataHora.isBefore(DateTime.now())) {
@@ -373,7 +403,7 @@ class ServicoNotificacoesAgenda {
         }
       }
 
-      final notifId = clienteId.hashCode.abs() % 100000;
+      final notifId = deterministicNotificationId(clienteId);
       final nome = cliente['name']?.toString() ?? 'Cliente';
       final end = cliente['address']?.toString();
 
@@ -384,6 +414,17 @@ class ServicoNotificacoesAgenda {
         horarioCompromisso: dataHora,
         endereco: end,
       );
+    }
+
+    // Cancela alarmes órfãos de compromissos removidos do backend
+    final removedIds = _agendadosAtivos.keys
+        .where((id) => !activeIdsInSnapshot.contains(id))
+        .toList();
+    for (final removedId in removedIds) {
+      final existing = _agendadosAtivos[removedId];
+      if (existing != null) {
+        await cancelarCompromisso(existing.notificationId, clienteId: removedId);
+      }
     }
   }
 

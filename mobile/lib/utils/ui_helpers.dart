@@ -23,6 +23,38 @@ class UIHelpers {
     return prefs.getString('user_id');
   }
 
+  /// Converte exceções técnicas em mensagens humanas e acionáveis (padrão HIG).
+  static String friendlyError(Object error, {String fallback = 'Não foi possível concluir a operação.'}) {
+    var msg = error.toString().trim();
+    for (final prefix in const [
+      'ApiRequestException: ',
+      'ApiException: ',
+      'Exception: ',
+      'StateError: ',
+      'Bad state: ',
+      'FormatException: ',
+    ]) {
+      if (msg.startsWith(prefix)) {
+        msg = msg.substring(prefix.length).trim();
+      }
+    }
+    final lower = msg.toLowerCase();
+    if (lower.contains('socketexception') ||
+        lower.contains('failed host lookup') ||
+        lower.contains('connection refused') ||
+        lower.contains('connection error') ||
+        lower.contains('network is unreachable')) {
+      return 'Sem conexão com a internet. Verifique o sinal e tente novamente.';
+    }
+    if (lower.contains('timeout') || lower.contains('timed out')) {
+      return 'A conexão demorou mais que o esperado. Tente novamente em instantes.';
+    }
+    if (msg.isEmpty || msg.length > 220) {
+      return fallback;
+    }
+    return msg;
+  }
+
   static Color getStatusColor(String? status, {bool isAgenda = false}) {
     if (isAgenda) {
       return const Color(0xFF00E5FF); // Cyan for agenda items by default

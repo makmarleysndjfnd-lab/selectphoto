@@ -543,10 +543,20 @@ class ApiService {
 
   // Sync Offline Clients
   Future<Map<String, dynamic>> syncClients(
-      List<Map<String, dynamic>> clientsData) async {
+      List<Map<String, dynamic>> clientsData,
+      {String? idempotencyKey}) async {
     try {
-      final response =
-          await _dio.post('/clients/sync', data: {'clients': clientsData});
+      final response = await _dio.post(
+        '/clients/sync',
+        data: {
+          'clients': clientsData,
+          if (idempotencyKey != null && idempotencyKey.isNotEmpty)
+            'idempotencyKey': idempotencyKey,
+        },
+        options: idempotencyKey != null && idempotencyKey.isNotEmpty
+            ? Options(headers: {'X-Idempotency-Key': idempotencyKey})
+            : null,
+      );
       if (response.data is Map<String, dynamic>) {
         return response.data as Map<String, dynamic>;
       }
@@ -869,7 +879,7 @@ class ApiService {
 
   Future<String> registerSaleWithReceipt(
       Map<String, dynamic> saleData, String filePath,
-      {String? sheetPhotoPath}) async {
+      {String? sheetPhotoPath, String? idempotencyKey}) async {
     try {
       final fields = <String, dynamic>{};
       for (final entry in saleData.entries) {
@@ -882,12 +892,20 @@ class ApiService {
           fields[entry.key] = entry.value.toString();
         }
       }
+      if (idempotencyKey != null && idempotencyKey.isNotEmpty) {
+        fields['idempotencyKey'] = idempotencyKey;
+      }
       fields['receipt'] = await MultipartFile.fromFile(filePath);
       if (sheetPhotoPath != null && sheetPhotoPath.trim().isNotEmpty) {
         fields['sheetPhoto'] = await MultipartFile.fromFile(sheetPhotoPath);
       }
-      final response = await _dio.post('/sales/with-receipt',
-          data: FormData.fromMap(fields));
+      final response = await _dio.post(
+        '/sales/with-receipt',
+        data: FormData.fromMap(fields),
+        options: idempotencyKey != null && idempotencyKey.isNotEmpty
+            ? Options(headers: {'X-Idempotency-Key': idempotencyKey})
+            : null,
+      );
       if (response.data is Map && response.data['buyerConfirmation'] != null) {
         lastBuyerConfirmation =
             Map<String, dynamic>.from(response.data['buyerConfirmation']);
@@ -924,37 +942,65 @@ class ApiService {
     }
   }
 
-  Future<void> uploadSaleReceipt(String saleId, String filePath) async {
+  Future<void> uploadSaleReceipt(String saleId, String filePath,
+      {String? idempotencyKey}) async {
     try {
       final formData = FormData.fromMap({
         'receipt': await MultipartFile.fromFile(filePath),
+        if (idempotencyKey != null && idempotencyKey.isNotEmpty)
+          'idempotencyKey': idempotencyKey,
       });
-      await _dio.post('/sales/$saleId/receipt', data: formData);
+      await _dio.post(
+        '/sales/$saleId/receipt',
+        data: formData,
+        options: idempotencyKey != null && idempotencyKey.isNotEmpty
+            ? Options(headers: {'X-Idempotency-Key': idempotencyKey})
+            : null,
+      );
     } on DioException catch (e) {
-      throw Exception(_extractError(e));
+      throw ApiRequestException(_extractError(e), retryable: _isRetryable(e));
     }
   }
 
   // Non-Sales
-  Future<void> registerNonSale(Map<String, dynamic> nonSaleData) async {
+  Future<void> registerNonSale(Map<String, dynamic> nonSaleData,
+      {String? idempotencyKey}) async {
     try {
-      await _dio.post('/sales/non-sale', data: nonSaleData);
+      final payload = idempotencyKey != null && idempotencyKey.isNotEmpty
+          ? {...nonSaleData, 'idempotencyKey': idempotencyKey}
+          : nonSaleData;
+      await _dio.post(
+        '/sales/non-sale',
+        data: payload,
+        options: idempotencyKey != null && idempotencyKey.isNotEmpty
+            ? Options(headers: {'X-Idempotency-Key': idempotencyKey})
+            : null,
+      );
     } on DioException catch (e) {
-      throw Exception(_extractError(e));
+      throw ApiRequestException(_extractError(e), retryable: _isRetryable(e));
     }
   }
 
   // Appointments
   Future<Map<String, dynamic>> registerAppointment(
-      Map<String, dynamic> appointmentData) async {
+      Map<String, dynamic> appointmentData,
+      {String? idempotencyKey}) async {
     try {
-      final response =
-          await _dio.post('/sales/appointments', data: appointmentData);
+      final payload = idempotencyKey != null && idempotencyKey.isNotEmpty
+          ? {...appointmentData, 'idempotencyKey': idempotencyKey}
+          : appointmentData;
+      final response = await _dio.post(
+        '/sales/appointments',
+        data: payload,
+        options: idempotencyKey != null && idempotencyKey.isNotEmpty
+            ? Options(headers: {'X-Idempotency-Key': idempotencyKey})
+            : null,
+      );
       return response.data is Map
           ? Map<String, dynamic>.from(response.data as Map)
           : <String, dynamic>{};
     } on DioException catch (e) {
-      throw Exception(_extractError(e));
+      throw ApiRequestException(_extractError(e), retryable: _isRetryable(e));
     }
   }
 
@@ -2164,13 +2210,21 @@ class ApiService {
     }
   }
 
-  Future<void> submitCost(Map<String, dynamic> costData) async {
+  Future<void> submitCost(Map<String, dynamic> costData,
+      {String? idempotencyKey}) async {
     try {
-      await _dio.post('/costs', data: costData);
+      final payload = idempotencyKey != null && idempotencyKey.isNotEmpty
+          ? {...costData, 'idempotencyKey': idempotencyKey}
+          : costData;
+      await _dio.post(
+        '/costs',
+        data: payload,
+        options: idempotencyKey != null && idempotencyKey.isNotEmpty
+            ? Options(headers: {'X-Idempotency-Key': idempotencyKey})
+            : null,
+      );
     } on DioException catch (e) {
-      throw Exception(
-          (e.response?.data is Map ? e.response?.data['error'] : null) ??
-              'Erro ao registrar custo');
+      throw ApiRequestException(_extractError(e), retryable: _isRetryable(e));
     }
   }
 
@@ -2339,7 +2393,10 @@ class ApiService {
     try {
       await _dio.put('/users/me/fcm-token', data: {'token': token});
     } catch (e) {
-      print("Failed to sync FCM token: $e");
+      if (kDebugMode) {
+        final code = e is DioException ? e.response?.statusCode : null;
+        debugPrint('Failed to sync FCM token (status: $code)');
+      }
     }
   }
 
@@ -2669,7 +2726,10 @@ class ApiService {
         throw Exception('Failed to download backup');
       }
     } catch (e) {
-      print('Error downloading backup: $e');
+      if (kDebugMode) {
+        final code = e is DioException ? e.response?.statusCode : null;
+        debugPrint('Error downloading backup (status: $code)');
+      }
       throw Exception('Network error');
     }
   }
@@ -2701,7 +2761,10 @@ class ApiService {
       }
       throw Exception('Network error');
     } catch (e) {
-      print('Error restoring backup: $e');
+      if (kDebugMode) {
+        final code = e is DioException ? e.response?.statusCode : null;
+        debugPrint('Error restoring backup (status: $code)');
+      }
       throw Exception('Error restoring backup');
     }
   }
@@ -2717,7 +2780,10 @@ class ApiService {
       }
       return '';
     } catch (e) {
-      print('Error fetching daily quote: $e');
+      if (kDebugMode) {
+        final code = e is DioException ? e.response?.statusCode : null;
+        debugPrint('Error fetching daily quote (status: $code)');
+      }
       return '';
     }
   }

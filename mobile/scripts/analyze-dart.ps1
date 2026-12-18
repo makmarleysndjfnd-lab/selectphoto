@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
     [string[]]$Files,
@@ -97,5 +97,5 @@ try {
     }
     try { [Console]::Out.Flush() } catch {}
     try { [Console]::Error.Flush() } catch {}
-    [System.Environment]::Exit($result)
 }
+exit $result

@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../servicos/servico_api.dart';
 import '../servicos/servico_midia.dart';
 import '../widgets/led_button.dart';
+import '../utils/ui_helpers.dart';
 
 
 class FleetChecklistScreen extends StatefulWidget {
@@ -28,10 +29,18 @@ class _FleetChecklistScreenState extends State<FleetChecklistScreen> {
   File? _leftPhoto;
   File? _rightPhoto;
   File? _dashboardPhoto;
+  bool _isSubmitting = false;
+
+  @override
+  void dispose() {
+    _kmController.dispose();
+    _damageController.dispose();
+    super.dispose();
+  }
 
   Future<void> _takePhoto(String type) async {
     final result = await MediaPickerService().pickGeneralAttachment(context, title: 'Foto da Vistoria ($type)');
-    if (result != null) {
+    if (result != null && mounted) {
       setState(() {
         if (type == 'front') _frontPhoto = result.file;
         if (type == 'back') _backPhoto = result.file;
@@ -43,33 +52,37 @@ class _FleetChecklistScreenState extends State<FleetChecklistScreen> {
   }
 
   Future<void> _submitChecklist() async {
+    if (_isSubmitting) return;
     if (_kmController.text.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Preencha a Quilometragem')));
       return;
     }
     if (_frontPhoto == null || _backPhoto == null || _leftPhoto == null || _rightPhoto == null || _dashboardPhoto == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Tire todas as 5 books obrigatórias')));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Tire todas as 5 fotos obrigatórias')));
       return;
     }
 
-    final db = await DbHelper.instance.database;
-    await db.insert('local_checklists', {
-      'carId': widget.carId,
-      'mileage': int.tryParse(_kmController.text) ?? 0,
-      'fuelLevel': _fuelLevel,
-      'damageReport': _damageController.text,
-      'frontPhotoPath': _frontPhoto!.path,
-      'backPhotoPath': _backPhoto!.path,
-      'leftPhotoPath': _leftPhoto!.path,
-      'rightPhotoPath': _rightPhoto!.path,
-      'dashboardPhotoPath': _dashboardPhoto!.path,
-      'date': DateTime.now().toIso8601String(),
-    });
+    final apiService = Provider.of<ApiService>(context, listen: false);
+    setState(() => _isSubmitting = true);
 
     try {
-      final apiService = Provider.of<ApiService>(context, listen: false);
-      
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Enviando fotos...')));
+      final db = await DbHelper.instance.database;
+      await db.insert('local_checklists', {
+        'carId': widget.carId,
+        'mileage': int.tryParse(_kmController.text) ?? 0,
+        'fuelLevel': _fuelLevel,
+        'damageReport': _damageController.text,
+        'frontPhotoPath': _frontPhoto!.path,
+        'backPhotoPath': _backPhoto!.path,
+        'leftPhotoPath': _leftPhoto!.path,
+        'rightPhotoPath': _rightPhoto!.path,
+        'dashboardPhotoPath': _dashboardPhoto!.path,
+        'date': DateTime.now().toIso8601String(),
+      });
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Enviando fotos...')));
+      }
 
       final frontUrl = await apiService.uploadFile(_frontPhoto!.path);
       final backUrl = await apiService.uploadFile(_backPhoto!.path);
@@ -102,8 +115,12 @@ class _FleetChecklistScreenState extends State<FleetChecklistScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Erro: $e'), backgroundColor: Colors.red),
+          SnackBar(content: Text('Erro: ${UIHelpers.friendlyError(e)}'), backgroundColor: Colors.red),
         );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
       }
     }
   }
@@ -199,7 +216,7 @@ class _FleetChecklistScreenState extends State<FleetChecklistScreen> {
               onChanged: (v) => setState(() => _fuelLevel = v!),
             ),
             const SizedBox(height: 24),
-            const Text('books Obrigatórias', style: TextStyle(color: Color(0xFFCE93D8), fontWeight: FontWeight.bold)),
+            const Text('Fotos Obrigatórias', style: TextStyle(color: Color(0xFF4FC3F7), fontWeight: FontWeight.bold)),
             const SizedBox(height: 12),
             _buildPhotoTile('Frente', 'front', _frontPhoto),
             _buildPhotoTile('Traseira', 'back', _backPhoto),
@@ -223,13 +240,13 @@ class _FleetChecklistScreenState extends State<FleetChecklistScreen> {
             ),
             const SizedBox(height: 32),
             LedButton(
-              onPressed: _submitChecklist,
+              onPressed: _isSubmitting ? null : _submitChecklist,
               style: LedButton.styleFrom(
                 backgroundColor: Colors.green,
                 padding: const EdgeInsets.symmetric(vertical: 16),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
-              child: const Text('Confirmar Retirada do Veículo', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+              child: Text(_isSubmitting ? 'Enviando checklist...' : 'Confirmar Retirada do Veículo', style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
             ),
             const SizedBox(height: 32),
           ],

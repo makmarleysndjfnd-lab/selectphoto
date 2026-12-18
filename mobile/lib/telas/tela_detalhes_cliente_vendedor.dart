@@ -1455,11 +1455,11 @@ class _SaleTabState extends State<_SaleTab> {
         });
       }
     } catch (e) {
-      setState(() => _isLoading = false);
       if (mounted) {
+        setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-              content: Text('Erro ao registrar venda: $e'),
+              content: Text('Erro ao registrar venda: ${UIHelpers.friendlyError(e)}'),
               backgroundColor: Colors.red),
         );
       }
@@ -1468,6 +1468,7 @@ class _SaleTabState extends State<_SaleTab> {
 
   void _takeReceiptPhoto({String? targetSaleId}) async {
     final result = await MediaPickerService().pickSaleEvidencePhoto(context);
+    if (!mounted) return;
     if (result != null) {
       setState(() => _receiptPhoto = result.file);
       if (targetSaleId != null) {
@@ -1494,11 +1495,11 @@ class _SaleTabState extends State<_SaleTab> {
         'message': 'Comprovante anexado com sucesso!',
       });
     } catch (e) {
-      setState(() => _isLoading = false);
       if (mounted) {
+        setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-              content: Text('Erro ao anexar comprovante: $e'),
+              content: Text('Erro ao anexar comprovante: ${UIHelpers.friendlyError(e)}'),
               backgroundColor: Colors.red),
         );
       }

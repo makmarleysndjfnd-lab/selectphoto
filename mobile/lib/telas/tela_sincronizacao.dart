@@ -115,9 +115,9 @@ class SyncScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF0D0D1A),
+      backgroundColor: const Color(0xFF0F1923),
       appBar: AppBar(
-        backgroundColor: const Color(0xFF1A0030),
+        backgroundColor: const Color(0xFF1A2634),
         title: const Text(
           'Envios Pendentes',
           style: TextStyle(color: Colors.white, fontSize: 16),
@@ -127,9 +127,10 @@ class SyncScreen extends StatelessWidget {
       body: Consumer<SyncService>(
         builder: (context, syncService, child) {
           final syncables = syncService.syncableRequests;
+          final faileds = syncService.failedRequests;
           final legacys = syncService.legacyRequests;
 
-          if (syncables.isEmpty && legacys.isEmpty) {
+          if (syncables.isEmpty && faileds.isEmpty && legacys.isEmpty) {
             return const Center(
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -210,6 +211,64 @@ class SyncScreen extends StatelessWidget {
                                     icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
                                     onPressed: () => _confirmDelete(context, syncService, req, false),
                                   ),
+                          ),
+                        );
+                      }),
+                      const SizedBox(height: 16),
+                    ],
+
+                    // ── SEÇÃO 1B: Falha definitiva (ação necessária do operador)
+                    if (faileds.isNotEmpty) ...[
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.error_outline, color: Colors.redAccent, size: 20),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Falha definitiva · ação necessária (${faileds.length})',
+                              style: const TextStyle(
+                                color: Colors.redAccent,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      ...faileds.map((req) {
+                        return Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.red.withOpacity(0.08),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Colors.redAccent.withOpacity(0.35)),
+                          ),
+                          child: ListTile(
+                            leading: const Icon(Icons.sync_problem, color: Colors.redAccent),
+                            title: Text(
+                              _pendingRequestLabel(req, false),
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                            ),
+                            subtitle: Text(
+                              'Motivo: ${req.lastError ?? "Limite de tentativas atingido"}\nData: ${req.createdAt.toLocal().toString().split('.')[0]}',
+                              style: const TextStyle(color: Colors.white70, fontSize: 12),
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.refresh, color: Color(0xFF4FC3F7)),
+                                  tooltip: 'Tentar reenviar',
+                                  onPressed: () => syncService.retryFailedRequest(req.id),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                                  tooltip: 'Remover da fila',
+                                  onPressed: () => _confirmDelete(context, syncService, req, false),
+                                ),
+                              ],
+                            ),
                           ),
                         );
                       }),
@@ -302,14 +361,22 @@ class SyncScreen extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.all(16.0),
                   child: LedButton.icon(
-                    onPressed: () async {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Tentando sincronizar envios com comprovante...')),
-                      );
-                      await syncService.syncAllPending();
-                    },
-                    icon: const Icon(Icons.sync),
-                    label: const Text('Sincronizar Agora'),
+                    onPressed: syncService.isSyncing
+                        ? null
+                        : () async {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Tentando sincronizar envios com comprovante...')),
+                            );
+                            await syncService.syncAllPending();
+                          },
+                    icon: syncService.isSyncing
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(Icons.sync),
+                    label: Text(syncService.isSyncing ? 'Sincronizando...' : 'Sincronizar Agora'),
                     style: LedButton.styleFrom(
                       backgroundColor: const Color(0xFF0288D1),
                       foregroundColor: Colors.white,

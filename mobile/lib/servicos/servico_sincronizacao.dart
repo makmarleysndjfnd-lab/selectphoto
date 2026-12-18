@@ -10,7 +10,6 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'servico_api.dart';
 import '../config/app_config.dart';
-import 'ajudante_bd.dart';
 
 class SyncRequest {
   final String id;
@@ -213,18 +212,47 @@ class SyncService extends ChangeNotifier {
     return false;
   }
 
-  List<SyncRequest> get syncableRequests =>
-      _pendingRequests.where((req) => !isLegacyRequest(req)).toList();
+  bool isFailedRequest(SyncRequest req) =>
+      !isLegacyRequest(req) && req.retryCount >= maxRetries;
+
+  List<SyncRequest> get syncableRequests => _pendingRequests
+      .where((req) => !isLegacyRequest(req) && req.retryCount < maxRetries)
+      .toList();
+
+  List<SyncRequest> get failedRequests =>
+      _pendingRequests.where((req) => isFailedRequest(req)).toList();
 
   List<SyncRequest> get legacyRequests =>
       _pendingRequests.where((req) => isLegacyRequest(req)).toList();
+
+  /// Reseta um item com falha definitiva para permitir nova tentativa manual pelo operador.
+  Future<void> retryFailedRequest(String requestId) async {
+    await _initialization;
+    bool found = false;
+    await _synchronized(() async {
+      for (final req in _pendingRequests) {
+        if (req.id == requestId) {
+          req.retryCount = 0;
+          req.lastError = null;
+          found = true;
+          break;
+        }
+      }
+      if (found) {
+        await _persistQueue(_pendingRequests);
+        _safeNotifyListeners();
+      }
+    });
+    if (found && _isOnline) {
+      unawaited(syncAllPending());
+    }
+  }
 
   bool _isDisposed = false;
 
   @visibleForTesting
   Timer? get retryTimer => _retryTimer;
 
-  @visibleForTesting
   bool get isSyncing => _isSyncing;
 
   @visibleForTesting
@@ -309,10 +337,11 @@ class SyncService extends ChangeNotifier {
 
   void _scheduleNextRetry() {
     _cancelRetryTimer();
-    if (_pendingRequests.isEmpty || !_isOnline) return;
+    final activeSyncable = syncableRequests;
+    if (activeSyncable.isEmpty || !_isOnline) return;
 
     int maxRetryLevel = 0;
-    for (var req in _pendingRequests) {
+    for (var req in activeSyncable) {
       if (req.retryCount > maxRetryLevel) maxRetryLevel = req.retryCount;
     }
 
@@ -461,12 +490,7 @@ class SyncService extends ChangeNotifier {
         await _safeDeleteControlledReceipt(oldPath);
       }
 
-      // Também persiste no SQLite local através do DbHelper (não-bloqueante fora de testes)
-      if (!WidgetsBinding.instance.runtimeType.toString().contains('Test')) {
-        try {
-          await DbHelper.instance.insertSyncTask('/$type', 'POST', payload);
-        } catch (_) {}
-      }
+      // Fila oficial consolidada em SharedPreferences com ciclo de vida completo (sem escrita órfã em sync_queue SQLite).
 
       if (_isOnline) {
         // Dispara sync em background sem bloquear o retorno imediato do addPendingRequest
@@ -565,7 +589,8 @@ class SyncService extends ChangeNotifier {
 
           try {
             if (req.type == 'SYNC_CLIENTS') {
-              final result = await apiService.syncClients([req.payload]);
+              final result = await apiService.syncClients([req.payload],
+                  idempotencyKey: req.id);
               final failed = result['failed'];
               if (failed is int && failed > 0) {
                 final details = result['details'] as List<dynamic>?;
@@ -598,7 +623,8 @@ class SyncService extends ChangeNotifier {
                 }
                 await apiService.registerSaleWithReceipt(
                     req.payload, pendingReceiptPath,
-                    sheetPhotoPath: pendingSheetPhotoPath);
+                    sheetPhotoPath: pendingSheetPhotoPath,
+                    idempotencyKey: req.id);
 
                 // Persistência transacional da remoção do item antes de apagar a foto
                 final candidate =
@@ -623,22 +649,40 @@ class SyncService extends ChangeNotifier {
             } else if (req.type == 'UPLOAD_RECEIPT') {
               final saleId = req.payload['saleId']?.toString();
               final filePath = req.payload['filePath']?.toString();
-              if (saleId != null &&
-                  filePath != null &&
-                  !saleId.startsWith('offline_')) {
-                await apiService.uploadSaleReceipt(saleId, filePath);
+              if (saleId == null ||
+                  saleId.isEmpty ||
+                  saleId.startsWith('offline_')) {
+                throw StateError(
+                    'Venda ainda não sincronizada para anexar comprovante.');
+              }
+              if (filePath == null ||
+                  filePath.isEmpty ||
+                  !_checkFileExists(filePath)) {
+                throw StateError('Comprovante local ausente ou inacessível.');
+              }
+              await apiService.uploadSaleReceipt(saleId, filePath,
+                  idempotencyKey: req.id);
+              final candidate =
+                  _pendingRequests.where((e) => e.id != req.id).toList();
+              if (await _persistQueue(candidate)) {
+                _pendingRequests = candidate;
+                _safeNotifyListeners();
+                await _safeDeleteControlledReceipt(filePath);
                 success = true;
               } else {
-                success = true;
+                throw StateError(
+                    'Falha ao persistir remoção do comprovante sincronizado.');
               }
             } else if (req.type == 'REGISTER_NONSALE') {
-              await apiService.registerNonSale(req.payload);
+              await apiService.registerNonSale(req.payload,
+                  idempotencyKey: req.id);
               success = true;
             } else if (req.type == 'REGISTER_APPOINTMENT') {
-              await apiService.registerAppointment(req.payload);
+              await apiService.registerAppointment(req.payload,
+                  idempotencyKey: req.id);
               success = true;
             } else if (req.type == 'SUBMIT_COST') {
-              await apiService.submitCost(req.payload);
+              await apiService.submitCost(req.payload, idempotencyKey: req.id);
               success = true;
             }
           } catch (e) {
@@ -659,7 +703,9 @@ class SyncService extends ChangeNotifier {
             _pendingRequests.removeWhere((e) => e.id == req.id);
             hasChanges = true;
           } else {
-            req.retryCount += 1;
+            if (req.retryCount < maxRetries) {
+              req.retryCount += 1;
+            }
             req.lastError = failureError;
             hasChanges = true;
           }

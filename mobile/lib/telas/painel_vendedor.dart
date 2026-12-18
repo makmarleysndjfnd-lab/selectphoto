@@ -998,9 +998,11 @@ class _SellerDashboardState extends State<SellerDashboard>
                                     onPressed: () async {
                                       try {
                                         await ApiService().actionNotification(notif['id'], 'REJECT');
-                                        setDialogState(() {}); // Refreshes FutureBuilder
+                                        if (mounted) setDialogState(() {}); // Refreshes FutureBuilder
                                       } catch (e) {
-                                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro: $e')));
+                                        if (mounted) {
+                                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro: ${UIHelpers.friendlyError(e)}')));
+                                        }
                                       }
                                     },
                                   ),
@@ -1009,9 +1011,11 @@ class _SellerDashboardState extends State<SellerDashboard>
                                     onPressed: () async {
                                       try {
                                         await ApiService().actionNotification(notif['id'], 'ACCEPT');
-                                        setDialogState(() {});
+                                        if (mounted) setDialogState(() {});
                                       } catch (e) {
-                                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro: $e')));
+                                        if (mounted) {
+                                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro: ${UIHelpers.friendlyError(e)}')));
+                                        }
                                       }
                                     },
                                   ),
@@ -2268,9 +2272,11 @@ class _SellerDashboardState extends State<SellerDashboard>
                     );
                   }
                 } catch (e) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Erro ao repassar book: $e'), backgroundColor: Colors.red),
-                  );
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Erro ao repassar book: ${UIHelpers.friendlyError(e)}'), backgroundColor: Colors.red),
+                    );
+                  }
                 }
               },
               style: LedButton.styleFrom(backgroundColor: const Color(0xFF9C27B0)),

@@ -1,9 +1,11 @@
+import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:table_calendar/table_calendar.dart';
 import 'package:intl/intl.dart';
 import '../servicos/servico_api.dart';
 import '../utils/ui_helpers.dart';
-import 'dart:math';
 
 import '../servicos/servico_notificacoes_agenda.dart';
 
@@ -23,27 +25,42 @@ class _TelaAgendaState extends State<TelaAgenda> {
   Map<DateTime, List<dynamic>> _events = {};
   bool _isLoading = true;
 
+  static const String _agendaCacheKey = 'cached_unified_agenda_v1';
   final ServicoNotificacoesAgenda _servicoNotificacoes = ServicoNotificacoesAgenda();
 
   @override
   void initState() {
     super.initState();
-    _servicoNotificacoes.inicializar();
-    _fetchAgenda();
+    unawaited(_initAgenda());
   }
 
-  Future<void> _scheduleNotification(String title, String body, DateTime scheduledTime) async {
-    final notificationId = Random().nextInt(100000);
-    await _servicoNotificacoes.agendarLembreteCompromisso(
-      id: notificationId,
-      titulo: title,
-      descricao: body,
-      horarioCompromisso: scheduledTime,
-    );
+  Future<void> _initAgenda() async {
+    try {
+      await _servicoNotificacoes.inicializar();
+    } catch (_) {
+      // Falha de notificação local não impede visualização da agenda
+    }
+    await _fetchAgenda();
+  }
+
+  Map<DateTime, List<dynamic>> _buildEventsMap(List<dynamic> appointments) {
+    final newEvents = <DateTime, List<dynamic>>{};
+    for (var appt in appointments) {
+      if (appt is Map && (appt['dateTime'] != null || appt['brDate'] != null)) {
+        final DateTime date = _parseBrEventDateTime(appt);
+        final dayKey = DateTime(date.year, date.month, date.day);
+        newEvents.putIfAbsent(dayKey, () => []).add({
+          'type': appt['type'] == 'CLIENT' ? 'client' : 'personal',
+          'data': appt,
+          'time': date,
+        });
+      }
+    }
+    return newEvents;
   }
 
   Future<void> _fetchAgenda() async {
-    setState(() => _isLoading = true);
+    if (mounted) setState(() => _isLoading = true);
     try {
       final api = ApiService();
       final now = DateTime.now();
@@ -55,23 +72,17 @@ class _TelaAgendaState extends State<TelaAgenda> {
           ? await api.getUnifiedAppointments(userId, from: fromWindow)
           : [];
 
-      final newEvents = <DateTime, List<dynamic>>{};
+      // Salva snapshot offline para visualização em campo sem sinal
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_agendaCacheKey, jsonEncode(appointments));
+      } catch (_) {}
 
-      for (var appt in appointments) {
-        if (appt['dateTime'] != null || appt['brDate'] != null) {
-          final DateTime date = _parseBrEventDateTime(appt);
-          final dayKey = DateTime(date.year, date.month, date.day);
+      final newEvents = _buildEventsMap(appointments);
 
-          if (newEvents[dayKey] == null) newEvents[dayKey] = [];
-          newEvents[dayKey]!.add({
-            'type': appt['type'] == 'CLIENT' ? 'client' : 'personal',
-            'data': appt,
-            'time': date,
-          });
-        }
-      }
-
-      _servicoNotificacoes.sincronizarLembretesLista(appointments);
+      try {
+        await _servicoNotificacoes.sincronizarLembretesLista(appointments);
+      } catch (_) {}
 
       if (mounted) {
         setState(() {
@@ -80,9 +91,40 @@ class _TelaAgendaState extends State<TelaAgenda> {
         });
       }
     } catch (e) {
+      // Fallback para último snapshot salvo offline
+      bool loadedFromCache = false;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final cachedRaw = prefs.getString(_agendaCacheKey);
+        if (cachedRaw != null && cachedRaw.isNotEmpty) {
+          final decoded = jsonDecode(cachedRaw);
+          if (decoded is List) {
+            final cachedEvents = _buildEventsMap(decoded);
+            if (mounted) {
+              setState(() {
+                _events = cachedEvents;
+                _isLoading = false;
+              });
+            }
+            loadedFromCache = true;
+          }
+        }
+      } catch (_) {}
+
       if (mounted) {
-        setState(() => _isLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro ao buscar agenda: $e')));
+        if (!loadedFromCache) {
+          setState(() => _isLoading = false);
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              loadedFromCache
+                  ? 'Sem conexão. Exibindo últimos compromissos salvos no aparelho.'
+                  : 'Erro ao buscar agenda: ${UIHelpers.friendlyError(e)}',
+            ),
+            backgroundColor: loadedFromCache ? Colors.orange : Colors.red,
+          ),
+        );
       }
     }
   }
@@ -103,7 +145,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
       }
       return DateTime(dp[0], dp[1], dp[2], hh, mm);
     }
-    return DateTime.parse(appt['dateTime'].toString()).toLocal();
+    return DateTime.tryParse(appt['dateTime']?.toString() ?? '')?.toLocal() ?? DateTime.now();
   }
 
   List<dynamic> _getEventsForDay(DateTime day) {
@@ -350,10 +392,12 @@ class _TelaAgendaState extends State<TelaAgenda> {
                           dateTime: '${ymd}T$hhmm:00-03:00',
                         );
                         if (ctx.mounted) Navigator.pop(ctx);
-                        setState(() {
-                          _selectedDay = selectedDate;
-                          _focusedDay = selectedDate;
-                        });
+                        if (mounted) {
+                          setState(() {
+                            _selectedDay = selectedDate;
+                            _focusedDay = selectedDate;
+                          });
+                        }
                         await _fetchAgenda();
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
@@ -364,11 +408,11 @@ class _TelaAgendaState extends State<TelaAgenda> {
                           );
                         }
                       } catch (e) {
-                        setDialogState(() => saving = false);
+                        if (ctx.mounted) setDialogState(() => saving = false);
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
-                              content: Text('Erro ao atualizar: $e'),
+                              content: Text('Erro ao atualizar: ${UIHelpers.friendlyError(e)}'),
                               backgroundColor: Colors.red,
                             ),
                           );
@@ -409,6 +453,12 @@ class _TelaAgendaState extends State<TelaAgenda> {
                       setDialogState(() => deleting = true);
                       try {
                         await ApiService().deleteAppointment(eventId);
+                        try {
+                          await _servicoNotificacoes.cancelarCompromisso(
+                            ServicoNotificacoesAgenda.deterministicNotificationId(eventId),
+                            clienteId: eventId,
+                          );
+                        } catch (_) {}
                         if (ctx.mounted) Navigator.pop(ctx);
                         await _fetchAgenda();
                         if (mounted) {
@@ -420,11 +470,11 @@ class _TelaAgendaState extends State<TelaAgenda> {
                           );
                         }
                       } catch (e) {
-                        setDialogState(() => deleting = false);
+                        if (ctx.mounted) setDialogState(() => deleting = false);
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
-                              content: Text('Erro ao excluir: $e'),
+                              content: Text('Erro ao excluir: ${UIHelpers.friendlyError(e)}'),
                               backgroundColor: Colors.red,
                             ),
                           );
@@ -440,17 +490,18 @@ class _TelaAgendaState extends State<TelaAgenda> {
   }
 
   void _addPersonalAppointment() {
+    final titleCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
+    TimeOfDay selectedTime = TimeOfDay.now();
+    bool saving = false;
+
     showDialog(
       context: context,
-      builder: (context) {
-        final titleCtrl = TextEditingController();
-        final descCtrl = TextEditingController();
-        TimeOfDay selectedTime = TimeOfDay.now();
-        
+      builder: (dialogCtx) {
         return StatefulBuilder(
-          builder: (context, setDialogState) {
+          builder: (dialogCtx, setDialogState) {
             return AlertDialog(
-              backgroundColor: const Color(0xFF111122),
+              backgroundColor: const Color(0xFF1A2634),
               title: const Text('Novo Agendamento Pessoal', style: TextStyle(color: Colors.white)),
               content: SingleChildScrollView(
                 child: Column(
@@ -472,15 +523,17 @@ class _TelaAgendaState extends State<TelaAgenda> {
                       children: [
                         const Text('Horário: ', style: TextStyle(color: Colors.white70)),
                         TextButton(
-                          onPressed: () async {
-                            final time = await showTimePicker(
-                              context: context,
-                              initialTime: selectedTime,
-                            );
-                            if (time != null) {
-                              setDialogState(() => selectedTime = time);
-                            }
-                          },
+                          onPressed: saving
+                              ? null
+                              : () async {
+                                  final time = await showTimePicker(
+                                    context: dialogCtx,
+                                    initialTime: selectedTime,
+                                  );
+                                  if (time != null && dialogCtx.mounted) {
+                                    setDialogState(() => selectedTime = time);
+                                  }
+                                },
                           child: Text('${selectedTime.hour.toString().padLeft(2, '0')}:${selectedTime.minute.toString().padLeft(2, '0')}'),
                         ),
                       ],
@@ -490,57 +543,70 @@ class _TelaAgendaState extends State<TelaAgenda> {
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.pop(context),
+                  onPressed: saving ? null : () => Navigator.pop(dialogCtx),
                   child: const Text('Cancelar', style: TextStyle(color: Colors.white54)),
                 ),
                 ElevatedButton(
-                  onPressed: () async {
-                    final title = titleCtrl.text.trim();
-                    if (title.isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Por favor, informe o título.')));
-                      return;
-                    }
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          final title = titleCtrl.text.trim();
+                          if (title.isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Por favor, informe o título.')));
+                            return;
+                          }
 
-                    final userId = await UIHelpers.getUserId();
-                    if (userId == null) return;
-                    
-                    final baseDate = _selectedDay ?? DateTime.now();
-                    final dt = DateTime(
-                      baseDate.year, baseDate.month, baseDate.day,
-                      selectedTime.hour, selectedTime.minute,
-                    );
+                          setDialogState(() => saving = true);
+                          try {
+                            final userId = await UIHelpers.getUserId();
+                            if (userId == null) {
+                              if (dialogCtx.mounted) setDialogState(() => saving = false);
+                              return;
+                            }
 
-                    try {
-                      final api = ApiService();
-                      await api.createPersonalAppointment(
-                        sellerId: userId,
-                        title: title,
-                        description: descCtrl.text.trim().isNotEmpty ? descCtrl.text.trim() : null,
-                        dateTime: dt,
-                      );
-                      
-                      _scheduleNotification(title, descCtrl.text, dt);
-                      if (context.mounted) {
-                        Navigator.pop(context);
-                      }
-                      _fetchAgenda(); // Recarrega imediatamente
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Agendado com sucesso!'), backgroundColor: Colors.green));
-                      }
-                    } catch (e) {
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro ao salvar agendamento: $e'), backgroundColor: Colors.red));
-                      }
-                    }
-                  },
-                  child: const Text('Salvar'),
+                            final baseDate = _selectedDay ?? DateTime.now();
+                            final dt = DateTime(
+                              baseDate.year, baseDate.month, baseDate.day,
+                              selectedTime.hour, selectedTime.minute,
+                            );
+
+                            final api = ApiService();
+                            await api.createPersonalAppointment(
+                              sellerId: userId,
+                              title: title,
+                              description: descCtrl.text.trim().isNotEmpty ? descCtrl.text.trim() : null,
+                              dateTime: dt,
+                            );
+
+                            if (dialogCtx.mounted) {
+                              Navigator.pop(dialogCtx);
+                            }
+                            await _fetchAgenda(); // Recarrega e sincroniza notificação determinística
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Agendado com sucesso!'), backgroundColor: Colors.green),
+                              );
+                            }
+                          } catch (e) {
+                            if (dialogCtx.mounted) setDialogState(() => saving = false);
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('Erro ao salvar agendamento: ${UIHelpers.friendlyError(e)}'), backgroundColor: Colors.red),
+                              );
+                            }
+                          }
+                        },
+                  child: Text(saving ? 'Salvando...' : 'Salvar'),
                 ),
               ],
             );
-          }
+          },
         );
-      }
-    );
+      },
+    ).then((_) {
+      titleCtrl.dispose();
+      descCtrl.dispose();
+    });
   }
 
   @override
@@ -548,7 +614,7 @@ class _TelaAgendaState extends State<TelaAgenda> {
     final selectedEvents = _selectedDay != null ? _getEventsForDay(_selectedDay!) : [];
 
     return Scaffold(
-      backgroundColor: const Color(0xFF000000),
+      backgroundColor: const Color(0xFF0F1923),
       appBar: AppBar(
         title: const Text('Minha Agenda', style: TextStyle(color: Colors.white)),
         backgroundColor: Colors.transparent,

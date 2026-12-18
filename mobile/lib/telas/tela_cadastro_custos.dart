@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:currency_text_input_formatter/currency_text_input_formatter.dart';
@@ -8,6 +9,7 @@ import '../servicos/servico_midia.dart';
 import '../servicos/ajudante_bd.dart';
 import 'tela_sincronizacao.dart' as tela_sincronizacao;
 import '../widgets/led_button.dart';
+import '../utils/ui_helpers.dart';
 
 class CostEntryScreen extends StatefulWidget {
   const CostEntryScreen({super.key});
@@ -25,6 +27,15 @@ class _CostEntryScreenState extends State<CostEntryScreen> {
   String _paymentMethod = 'Dinheiro';
 
   File? _receiptPhoto;
+  bool _isSubmitting = false;
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    _descController.dispose();
+    _nextOilChangeKmController.dispose();
+    super.dispose();
+  }
 
   final List<String> _categories = [
     'Produção',
@@ -69,7 +80,7 @@ class _CostEntryScreenState extends State<CostEntryScreen> {
   Future<void> _takePhoto() async {
     final result = await MediaPickerService()
         .pickDocumentOrImage(context, title: 'Comprovante de Despesa');
-    if (result != null) {
+    if (result != null && mounted) {
       setState(() {
         _receiptPhoto = result.file;
       });
@@ -77,6 +88,7 @@ class _CostEntryScreenState extends State<CostEntryScreen> {
   }
 
   Future<void> _submitCost() async {
+    if (_isSubmitting) return;
     if (_amountController.text.isEmpty) {
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('Preencha o valor')));
@@ -128,18 +140,21 @@ class _CostEntryScreenState extends State<CostEntryScreen> {
       'date': DateTime.now().toIso8601String(),
     });
 
+    if (!mounted) return;
+    setState(() => _isSubmitting = true);
+
     try {
       final apiService = Provider.of<ApiService>(context, listen: false);
       final syncService = Provider.of<SyncService>(context, listen: false);
 
       String receiptUrl = '';
-      // Se a foto falhar no envio, não salvamos o arquivo local no payload de backup para evitar payload gigante,
-      // ou então teríamos que converter a foto em base64. O ideal seria base64, mas por simplicidade salvaremos sem o path.
       if (_receiptPhoto != null) {
         try {
           receiptUrl = await apiService.uploadFile(_receiptPhoto!.path);
         } catch (e) {
-          print('Erro no upload da foto: $e');
+          if (kDebugMode) {
+            debugPrint('Erro no upload da foto de despesa: $e');
+          }
         }
       }
 
@@ -157,25 +172,33 @@ class _CostEntryScreenState extends State<CostEntryScreen> {
 
       try {
         await apiService.submitCost(payload);
-        if (mounted)
+        if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
               content: Text('Despesa registrada com sucesso!'),
               backgroundColor: Colors.green));
+        }
       } catch (e) {
         await syncService.addPendingRequest('SUBMIT_COST', payload);
-        if (mounted)
+        if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
               content: Text('Despesa salva no aparelho e aguardando envio.'),
               backgroundColor: Colors.orange));
+        }
+      }
+      if (mounted) {
+        Navigator.of(context).pop();
       }
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('Erro interno: $e'), backgroundColor: Colors.red));
-      return;
+            content: Text('Erro interno: ${UIHelpers.friendlyError(e)}'),
+            backgroundColor: Colors.red));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
     }
-
-    Navigator.of(context).pop();
   }
 
   @override
@@ -409,14 +432,14 @@ class _CostEntryScreenState extends State<CostEntryScreen> {
             ),
             const SizedBox(height: 32),
             LedButton(
-              onPressed: _submitCost,
+              onPressed: _isSubmitting ? null : _submitCost,
               style: LedButton.styleFrom(
-                backgroundColor: const Color(0xFFCE93D8),
+                backgroundColor: const Color(0xFF0288D1),
                 padding: const EdgeInsets.symmetric(vertical: 16),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12)),
               ),
-              child: const Text('Registrar Despesa',
+              child: Text(_isSubmitting ? 'Registrando...' : 'Registrar Despesa',
                   style: TextStyle(
                       color: Colors.white,
                       fontSize: 16,
