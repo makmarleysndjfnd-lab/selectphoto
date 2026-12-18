@@ -16,7 +16,7 @@ import appRoutes, {
   createAppRouter,
 } from '../src/routes/app';
 
-describe('VALIDAÇÃO DO APK — Endpoint de atualização e download (1.0.45+61)', { concurrency: 1 }, () => {
+describe('VALIDAÇÃO DO APK — Endpoint de atualização e download (1.0.46+62)', { concurrency: 1 }, () => {
   const tmpDir = path.join(__dirname, `tmp_apk_test_${Date.now()}`);
   let server: http.Server;
   let baseUrl: string;
@@ -239,9 +239,9 @@ describe('VALIDAÇÃO DO APK — Endpoint de atualização e download (1.0.45+61
 
   it('10. Manifesto confiável da release possui versão, build, pacote e hash auditados', () => {
     assert.deepEqual(RELEASE_APK, {
-      version: '1.0.45',
-      buildNumber: 61,
-      sha256: '8A7D980D3C65EA3A9E86690451867DFBC7BB164E6B7E2F950A13E097D47B6B09',
+      version: '1.0.46',
+      buildNumber: 62,
+      sha256: '2E9313A58F0AF7D09368E6769855C69C3EA2FA2D3013476DE4A3E01F3F42AC8B',
       packageName: 'com.example.mobile',
     });
   });
