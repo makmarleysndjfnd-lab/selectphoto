@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:fl_chart/fl_chart.dart';
 import '../servicos/servico_api.dart';
@@ -38,7 +39,9 @@ class _CashFlowAdminViewState extends State<CashFlowAdminView> {
         _charts = health['charts'] ?? {};
       });
     } catch (e) {
-      print('Erro ao buscar dados financeiros/saúde: $e');
+      if (kDebugMode) {
+        debugPrint('Erro ao buscar dados financeiros/saúde: $e');
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro ao carregar dados: $e'), backgroundColor: Colors.red));
       }

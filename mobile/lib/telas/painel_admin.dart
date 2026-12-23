@@ -13,7 +13,7 @@ import 'visao_estoque_admin.dart';
 import '../utils/pdf_generator.dart';
 import 'tela_detalhes_cliente_vendedor.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import '../widgets/led_menu_item.dart';
 import 'visao_rotas_chegada.dart';
 import 'visao_historico_vendas_admin.dart';
@@ -831,7 +831,9 @@ class _AdminDashboardState extends State<AdminDashboard>
                   try {
                     await ApiService().updateProfileName(newName);
                   } catch (e) {
-                    print('Error saving profile name to backend: $e');
+                    if (kDebugMode) {
+                      debugPrint('Error saving profile name to backend: $e');
+                    }
                   }
                   if (mounted) {
                     setState(() => _userName = newName);
@@ -896,7 +898,9 @@ class _AdminDashboardState extends State<AdminDashboard>
         }
       }
     } catch (e) {
-      print('Erro no backup automático: $e');
+      if (kDebugMode) {
+        debugPrint('Erro no backup automático: $e');
+      }
     }
   }
 
@@ -916,7 +920,9 @@ class _AdminDashboardState extends State<AdminDashboard>
       final events = await api.getUpcomingEvents();
       if (mounted) setState(() => _upcomingEvents = events);
     } catch (e) {
-      print('Erro ao carregar alertas de eventos: $e');
+      if (kDebugMode) {
+        debugPrint('Erro ao carregar alertas de eventos: $e');
+      }
     }
   }
 

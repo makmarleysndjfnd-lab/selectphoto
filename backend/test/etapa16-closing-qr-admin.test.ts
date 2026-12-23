@@ -374,8 +374,9 @@ test('Etapa 16 — Fechamento Dia (-03:00), Divergências QR + Cards Vendedor + 
         isCreditAgreement: false,
       },
     });
-    assert.ok(html.includes('id="starsBox"'));
     assert.ok(html.includes('name="serviceRating"'));
+    assert.ok(html.includes('name="contactRating"'));
+    assert.ok(html.includes('name="photographerRating"'));
 
     // Rejeita avaliação inválida (6 estrelas)
     const badRating = await apiJson(baseUrl, `/api/sales/public/confirm/${issued1.rawToken}`, {

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../servicos/servico_api.dart';
 
@@ -21,7 +22,9 @@ class KmRequestHelper {
       if (!context.mounted) return;
       _showKmDialog(context, kmRequest['id'], kmRequest['actionData']?['carId'], isOverdue);
     } catch (e) {
-      print('Erro ao checar KM request: $e');
+      if (kDebugMode) {
+        debugPrint('Erro ao checar KM request: $e');
+      }
     }
   }
 

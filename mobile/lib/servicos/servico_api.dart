@@ -570,11 +570,20 @@ class ApiService {
   }
 
   // Get All Clients
-  Future<List<dynamic>> getAllClients({bool activeBookOnly = false}) async {
+  Future<List<dynamic>> getAllClients({
+    bool activeBookOnly = false,
+    int? limit,
+    int? skip,
+  }) async {
     try {
+      final queryParams = <String, dynamic>{
+        if (activeBookOnly) 'activeBookOnly': 'true',
+        if (limit != null && limit > 0) 'limit': limit,
+        if (skip != null && skip >= 0) 'skip': skip,
+      };
       final response = await _dio.get(
         '/clients',
-        queryParameters: activeBookOnly ? {'activeBookOnly': 'true'} : null,
+        queryParameters: queryParams.isNotEmpty ? queryParams : null,
       );
       return response.data;
     } on DioException catch (e) {
@@ -708,6 +717,8 @@ class ApiService {
     String? city,
     String? batchId,
     String? paymentMethod,
+    int? limit,
+    int? skip,
   }) async {
     try {
       final queryParams = <String, dynamic>{};
@@ -731,6 +742,12 @@ class ApiService {
       }
       if (paymentMethod != null && paymentMethod.trim().isNotEmpty) {
         queryParams['paymentMethod'] = paymentMethod.trim();
+      }
+      if (limit != null && limit > 0) {
+        queryParams['limit'] = limit;
+      }
+      if (skip != null && skip >= 0) {
+        queryParams['skip'] = skip;
       }
       final response = await _dio.get(
         '/sales/history',
@@ -1757,9 +1774,26 @@ class ApiService {
     }
   }
 
-  Future<void> saveSellerClosing(Map<String, dynamic> closingData) async {
+  Future<void> saveSellerClosing(
+    Map<String, dynamic> closingData, {
+    String? idempotencyKey,
+  }) async {
     try {
-      await _dio.post('/closing/daily', data: closingData);
+      final existingKey = closingData['idempotencyKey']?.toString().trim();
+      final effectiveKey = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+          ? idempotencyKey.trim()
+          : (existingKey != null && existingKey.isNotEmpty)
+              ? existingKey
+              : 'daily_closing_${DateTime.now().microsecondsSinceEpoch}_${closingData['sellerId'] ?? 'seller'}';
+      final payload = <String, dynamic>{
+        ...closingData,
+        'idempotencyKey': effectiveKey,
+      };
+      await _dio.post(
+        '/closing/daily',
+        data: payload,
+        options: Options(headers: {'X-Idempotency-Key': effectiveKey}),
+      );
     } on DioException catch (e) {
       throw Exception(
           (e.response?.data is Map ? e.response?.data['error'] : null) ??
@@ -2047,7 +2081,7 @@ class ApiService {
 
   Future<void> transformToProspect(String eventId) async {
     try {
-      await _dio.put('/events/$eventId/prospect');
+      await _dio.put('/events/$eventId/prospect', data: {'isProspect': true});
     } on DioException catch (e) {
       throw Exception(
           (e.response?.data is Map ? e.response?.data['error'] : null) ??
@@ -2882,6 +2916,8 @@ class ApiService {
     String? startDate,
     String? endDate,
     String? dateFilterType,
+    int? limit,
+    int? skip,
   }) async {
     try {
       final params = <String, dynamic>{
@@ -2891,6 +2927,8 @@ class ApiService {
         if (startDate != null && startDate.isNotEmpty) 'startDate': startDate,
         if (endDate != null && endDate.isNotEmpty) 'endDate': endDate,
         if (dateFilterType != null && dateFilterType.isNotEmpty) 'dateFilterType': dateFilterType,
+        if (limit != null && limit > 0) 'limit': limit,
+        if (skip != null && skip >= 0) 'skip': skip,
       };
       final resp = await _dio.get('/credit/agreements', queryParameters: params);
       final list = List<dynamic>.from(resp.data);

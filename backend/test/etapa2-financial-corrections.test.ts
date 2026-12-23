@@ -7,6 +7,7 @@ import {
   calculateSellerMonthlyCreditClosing,
   reconcileLegacyInstallmentCommissions,
 } from '../src/services/monthlyCreditClosingService';
+import { getBrtDateString } from '../src/utils/brtDate';
 
 const prisma = new PrismaClient();
 
@@ -342,12 +343,16 @@ describe('ETAPA 2 — CORREÇÕES FINANCEIRAS: COST REAL, SALDO RESIDUAL E ISOLA
     assert.ok(carryoverAdjustment, 'Ajuste residual de -R$ 30 deve existir e estar PENDING');
     assert.equal(carryoverAdjustment.amountCents, -3000);
 
-    // 5. Testar que no ciclo seguinte (2026-01 simulado ou cálculo posterior), o residual de R$ 30 é deduzido:
+    // 5. Testar que no ciclo seguinte (competência futura dinâmica em BRT -03:00), o residual de R$ 30 é deduzido:
     // Se o vendedor tiver R$ 100 de comissões, o cálculo aplicará o débito residual de R$ 30
+    const [brtYear, brtMonth] = getBrtDateString(new Date()).split('-').map(Number);
+    const futureYear = brtMonth === 12 ? brtYear + 1 : brtYear;
+    const futureMonth = brtMonth === 12 ? 1 : brtMonth + 1;
+    const futureCompetence = `${futureYear}-${String(futureMonth).padStart(2, '0')}`;
     const calcFuture = await calculateSellerMonthlyCreditClosing({
       companyId,
       sellerId,
-      competence: '2026-11', // Competência futura posterior à criação do ajuste (2026-10)
+      competence: futureCompetence,
     });
     // O ajuste residual de -3000 centavos (-R$ 30) está presente na lista de pendentes!
     const foundInNext = calcFuture.adjustments.find((a) => a.id === carryoverAdjustment.id);

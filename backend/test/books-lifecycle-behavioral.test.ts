@@ -351,8 +351,9 @@ describe('CICLO DE VIDA, ISOLAMENTO E RETENÇÃO DE LOTES (RELEASE 1.0.31+43)', 
     const foundDist = adminBatches.find(b => b.id === batchDistId);
     assert.ok(foundDist, 'Lote cujas fichas estão com vendedores deve ser retido na listagem operacional');
     assert.equal(foundDist.counts.inStock, 0);
-    assert.equal(foundDist.counts.distributed, 2);
-    assert.equal(foundDist.clients.length, 2, 'Fichas ativas com vendedor e aguardando devolução devem estar presentes');
+    assert.equal(foundDist.counts.distributed, 1);
+    assert.equal(foundDist.counts.rebolo, 1);
+    assert.equal(foundDist.clients.length, 1, 'Ficha ativa com vendedor permanece na listagem primária enquanto AWAITING_RETURN contabiliza em rebolo');
 
     // 5. Fotógrafo consulta: só deve ver seus próprios lotes (isolamento de fotógrafo)
     const resPhotogBatches = await fetch(`${baseUrl}/api/books/batch`, {

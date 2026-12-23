@@ -215,10 +215,10 @@ app.use('/api/owner', ownerBillingRoutes);
 app.use('/api/owner', ownerRoutes);
 app.use('/api/support', supportRoutes);
 app.use('/api/owner/support', ownerSupportRoutes);
-// Compatibilidade retroativa para rotas legadas sob /api/owner/{continuity,tickets,metrics,alerts,grants}
+// Compatibilidade retroativa para rotas legadas sob /api/owner/{continuity,tickets,metrics,operational-metrics,alerts,internal-alerts,grants}
 // sem interceptar 404s de outros caminhos /api/owner/* com 403 FORBIDDEN_CAPABILITY
 app.use('/api/owner', (req, res, next) => {
-  if (/^\/(continuity|tickets|metrics|alerts|grants)(\/|$)/.test(req.path)) {
+  if (/^\/(continuity|tickets|metrics|operational-metrics|alerts|internal-alerts|grants)(\/|$)/.test(req.path)) {
     ownerSupportRoutes(req, res, next);
     return;
   }

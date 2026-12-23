@@ -180,6 +180,7 @@ describe('ETAPA 2 — CARTEIRA DO VENDEDOR E FECHAMENTO MENSAL DO CREDIÁRIO (9 
         paymentMethod: 'CASH',
         destination: 'SELLER_HANDS',
         notes: 'Parcela 1 R$ 100',
+        idempotencyKey: `etapa2_v2_p1_${agreementId}`,
       }),
     });
     assert.equal(res1.status, 201);
@@ -200,6 +201,7 @@ describe('ETAPA 2 — CARTEIRA DO VENDEDOR E FECHAMENTO MENSAL DO CREDIÁRIO (9 
         paymentMethod: 'PIX',
         destination: 'COMPANY_ACCOUNT',
         notes: 'Pagamento parcial R$ 40',
+        idempotencyKey: `etapa2_v2_p2_${agreementId}`,
       }),
     });
     assert.equal(res2.status, 201);

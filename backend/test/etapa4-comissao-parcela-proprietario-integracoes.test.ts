@@ -286,6 +286,7 @@ describe('ETAPA 4 — COMISSÃO POR PARCELA, FILTRAGEM DE VENDEDORES, ISOLAMENTO
         body: JSON.stringify({
           amount: 65,
           paymentMethod: 'PIX',
+          idempotencyKey: `etapa4_b1_p1_${agreementId}`,
         }),
       });
       const payBody = await payRes.json();
@@ -318,6 +319,7 @@ describe('ETAPA 4 — COMISSÃO POR PARCELA, FILTRAGEM DE VENDEDORES, ISOLAMENTO
         body: JSON.stringify({
           amount: 65,
           paymentMethod: 'CASH',
+          idempotencyKey: `etapa4_b1_p2_${agreementId}`,
         }),
       });
       assert.ok([200, 201].includes(payRes.status));
@@ -348,6 +350,7 @@ describe('ETAPA 4 — COMISSÃO POR PARCELA, FILTRAGEM DE VENDEDORES, ISOLAMENTO
         body: JSON.stringify({
           amount: 32.5,
           paymentMethod: 'PIX',
+          idempotencyKey: `etapa4_b1_p3_${agreementId}`,
         }),
       });
       assert.ok([200, 201].includes(payRes.status));
@@ -502,7 +505,7 @@ describe('ETAPA 4 — COMISSÃO POR PARCELA, FILTRAGEM DE VENDEDORES, ISOLAMENTO
       const endpoints = [
         `${baseUrl}/api/owner/companies`,
         `${baseUrl}/api/owner/support/tickets`,
-        `${baseUrl}/api/owner/telemetry/overview`,
+        `${baseUrl}/api/owner/support/operational-metrics`,
       ];
 
       for (const url of endpoints) {
