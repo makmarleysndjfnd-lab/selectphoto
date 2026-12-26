@@ -571,7 +571,7 @@ router.post('/deletion-requests/:id/process', authenticateToken, requireAdmin, a
 // ── ROTAS ADMINISTRATIVAS DE GESTÃO DE USUÁRIOS ──────────────────────────────
 
 // Get all users (Admin only)
-router.get('/', authenticateToken, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.get('/', authenticateToken, requireAdmin, requireCompanyFeature('funcionariosEquipes'), async (req: AuthRequest, res: Response) => {
   try {
     const requestedCompanyId =
       req.user?.role === 'SUPER_ADMIN' && typeof req.query.companyId === 'string' && req.query.companyId.trim()

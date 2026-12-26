@@ -1515,6 +1515,20 @@ router.put('/:id', authenticateToken, async (req: AuthRequest, res: any) => {
       }
     }
 
+    if (paymentMethod !== undefined && String(paymentMethod).trim() !== '') {
+      const targetFeatureKey = resolvePaymentMethodFeatureKey(String(paymentMethod));
+      if (targetFeatureKey) {
+        const compFeatures = await getCompanyFeaturesById(companyId);
+        if (!compFeatures.features[targetFeatureKey]) {
+          return res.status(403).json({
+            code: 'FEATURE_DISABLED',
+            feature: targetFeatureKey,
+            error: `Funcionalidade "${getFeatureLabelPtBr(targetFeatureKey)}" desabilitada no plano da empresa.`,
+          });
+        }
+      }
+    }
+
     const nextHasCover =
       req.body.hasCover !== undefined || product !== undefined
         ? resolveSaleHasCover(req.body.hasCover ?? existing.hasCover, product !== undefined ? String(product).trim() : existing.product)

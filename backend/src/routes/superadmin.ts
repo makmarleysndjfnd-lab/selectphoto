@@ -1191,16 +1191,27 @@ router.post('/companies/:companyId/support-login', authenticateToken, requireSup
       { expiresIn: '2h' }
     );
 
+    const resolvedSupportFeatures = resolveCompanyFeatures(
+      (company as any).featureFlags,
+      (company as any).planPreset
+    );
+
     return res.json({
       success: true,
       token: supportToken,
       auditEventId: audit.event.id,
+      planPreset: resolvedSupportFeatures.planPreset,
+      companyFeatures: resolvedSupportFeatures.features,
+      soloMode: resolvedSupportFeatures.soloMode,
       company: {
         id: company.id,
         name: company.tradeName || company.name,
         legalName: company.name,
         commercialStatus: company.commercialStatus || company.status,
         commercialStatusReason: company.commercialStatusReason || null,
+        planPreset: resolvedSupportFeatures.planPreset,
+        companyFeatures: resolvedSupportFeatures.features,
+        soloMode: resolvedSupportFeatures.soloMode,
       },
     });
   } catch (error: any) {

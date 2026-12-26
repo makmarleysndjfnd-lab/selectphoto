@@ -46,6 +46,13 @@ const ALLOWED_SYNC_CLIENT_FIELDS = [
 ] as const;
 
 // Criar ficha direta pronta para venda (Modo Solo / Vendedor Independente / Admin sem lote)
+const DIRECT_CLIENT_ADMIN_ROLES = new Set([
+  'COMPANY_ADMIN',
+  'ADMIN',
+  'SUPERVISOR',
+  'SUPER_ADMIN',
+]);
+
 router.post('/direct', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
@@ -55,8 +62,11 @@ router.post('/direct', authenticateToken, async (req: AuthRequest, res: Response
     if (!companyId || !actorId) {
       return res.status(403).json({ error: 'Empresa ou usuário não identificado.' });
     }
-    if (actorRole === 'PHOTOGRAPHER') {
-      return res.status(403).json({ error: 'Fotógrafos devem cadastrar fichas pelo fluxo de captura/sync.' });
+    if (!DIRECT_CLIENT_ADMIN_ROLES.has(actorRole)) {
+      return res.status(403).json({
+        error: 'Apenas administradores ou supervisores podem cadastrar fichas diretas.',
+        code: 'DIRECT_CLIENT_ADMIN_ONLY',
+      });
     }
 
     const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
@@ -74,15 +84,80 @@ router.post('/direct', authenticateToken, async (req: AuthRequest, res: Response
         select: { id: true },
       });
       if (!targetUser) {
-        targetSellerId = actorId;
+        return res.status(400).json({
+          error: 'Vendedor atribuído não pertence à sua empresa.',
+          code: 'INVALID_ASSIGNED_SELLER_SCOPE',
+        });
       }
     }
 
+    const ALLOWED_DIRECT_CLIENT_FIELDS = [
+      'phone1', 'phone2', 'mainContact', 'cep', 'street', 'number', 'complement', 'condo',
+      'block', 'apartment', 'neighborhood', 'city', 'state', 'referencePoint',
+      'houseColor', 'gateColor', 'gateObservation', 'profession', 'visitTime',
+      'clothesColor', 'teamId', 'latitude', 'longitude', 'event',
+    ] as const;
+
     const sanitizedData: Record<string, any> = {};
-    for (const field of ALLOWED_SYNC_CLIENT_FIELDS) {
-      if (field === 'batchId') continue;
+    for (const field of ALLOWED_DIRECT_CLIENT_FIELDS) {
       if (req.body?.[field] !== undefined) {
         sanitizedData[field] = req.body[field];
+      }
+    }
+
+    // Mapeia 'notes' (observações livres do formulário Solo) para referencePoint se ausente, evitando erro de coluna inexistente
+    if (typeof req.body?.notes === 'string' && req.body.notes.trim() && !sanitizedData.referencePoint) {
+      sanitizedData.referencePoint = req.body.notes.trim();
+    }
+
+    // Validação multi-tenant de teamId
+    if (sanitizedData.teamId !== undefined) {
+      const rawTeamId = sanitizedData.teamId === null ? '' : String(sanitizedData.teamId).trim();
+      if (!rawTeamId) {
+        sanitizedData.teamId = null;
+      } else {
+        const team = await prisma.team.findFirst({
+          where: { id: rawTeamId, companyId },
+          select: { id: true },
+        });
+        if (!team) {
+          return res.status(400).json({
+            error: 'Equipe informada não existe ou não pertence à sua empresa.',
+            code: 'INVALID_TEAM_SCOPE',
+          });
+        }
+        sanitizedData.teamId = team.id;
+      }
+    }
+
+    // Validação estrita de latitude, longitude e geocoded (geocoded validado e descartado pois não é coluna Prisma)
+    if (sanitizedData.latitude !== undefined && sanitizedData.latitude !== null && sanitizedData.latitude !== '') {
+      const parsedLat = typeof sanitizedData.latitude === 'number'
+        ? sanitizedData.latitude
+        : Number(sanitizedData.latitude);
+      if (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90) {
+        return res.status(400).json({ error: 'Latitude inválida (deve ser número finito entre -90 e 90).' });
+      }
+      sanitizedData.latitude = parsedLat;
+    } else if (sanitizedData.latitude === '') {
+      sanitizedData.latitude = null;
+    }
+
+    if (sanitizedData.longitude !== undefined && sanitizedData.longitude !== null && sanitizedData.longitude !== '') {
+      const parsedLng = typeof sanitizedData.longitude === 'number'
+        ? sanitizedData.longitude
+        : Number(sanitizedData.longitude);
+      if (!Number.isFinite(parsedLng) || parsedLng < -180 || parsedLng > 180) {
+        return res.status(400).json({ error: 'Longitude inválida (deve ser número finito entre -180 e 180).' });
+      }
+      sanitizedData.longitude = parsedLng;
+    } else if (sanitizedData.longitude === '') {
+      sanitizedData.longitude = null;
+    }
+
+    if (req.body?.geocoded !== undefined && req.body?.geocoded !== null) {
+      if (typeof req.body.geocoded !== 'boolean') {
+        return res.status(400).json({ error: 'Campo geocoded deve ser booleano.' });
       }
     }
 
@@ -141,6 +216,12 @@ router.post('/direct', authenticateToken, async (req: AuthRequest, res: Response
 
     return res.status(201).json(created);
   } catch (error: any) {
+    if (error?.code === 'P2002') {
+      return res.status(409).json({
+        error: 'Já existe uma ficha cadastrada com este código de sequência ou UUID.',
+        code: 'CLIENT_ALREADY_EXISTS',
+      });
+    }
     console.error('Error creating direct client:', error);
     return res.status(500).json({ error: 'Falha ao cadastrar ficha direta.' });
   }
@@ -942,7 +1023,7 @@ router.get('/rebolos', authenticateToken, requireCompanyFeature('rebolo'), async
 });
 
 // Assign seller to a client/book
-router.post('/assign-seller', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.post('/assign-seller', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('rotasLotes'), async (req: AuthRequest, res: Response) => {
   try {
     const userCompanyId = req.user?.companyId;
     if (!userCompanyId) return res.status(403).json({ error: 'Empresa não identificada' });
@@ -1398,9 +1479,9 @@ const batchAssignHandler = async (req: AuthRequest, res: Response) => {
   }
 };
 
-router.patch('/batch-assign', authenticateToken, requireAdminOrSupervisor, batchAssignHandler);
-router.post('/batch-assign', authenticateToken, requireAdminOrSupervisor, batchAssignHandler);
-router.post('/batch/assign-seller', authenticateToken, requireAdminOrSupervisor, batchAssignHandler);
+router.patch('/batch-assign', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('rotasLotes'), batchAssignHandler);
+router.post('/batch-assign', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('rotasLotes'), batchAssignHandler);
+router.post('/batch/assign-seller', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('rotasLotes'), batchAssignHandler);
 
 // Get client timeline audit
 router.get('/:id/timeline', authenticateToken, async (req: AuthRequest, res: Response) => {
@@ -1644,7 +1725,7 @@ router.patch('/:id/admin-edit', authenticateToken, requireAdminOrSupervisor, asy
 });
 
 // Mover ficha entre lotes (BookBatch) e/ou vendedores ativos da mesma empresa
-router.post('/:id/move', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.post('/:id/move', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('rotasLotes'), async (req: AuthRequest, res: Response) => {
   try {
     const id = String(req.params.id);
     const userCompanyId = req.user?.companyId;

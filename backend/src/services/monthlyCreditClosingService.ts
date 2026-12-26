@@ -1,4 +1,5 @@
 import { prisma, PrismaClient, Prisma } from './prisma';
+import { getCompanyFeaturesById } from './companyFeaturesService';
 
 export interface CompetenceRange {
   competence: string;
@@ -564,6 +565,11 @@ export async function recoverMissedMonthlyClosings(companyId?: string) {
   const results: any[] = [];
 
   for (const comp of companies) {
+    const compFeatures = await getCompanyFeaturesById(comp.id);
+    if (!compFeatures.features.crediario || !compFeatures.features.comissoes) {
+      continue;
+    }
+
     // Buscar todos os vendedores com contratos de crediário ou pagamentos
     const sellers = await prisma.user.findMany({
       where: {

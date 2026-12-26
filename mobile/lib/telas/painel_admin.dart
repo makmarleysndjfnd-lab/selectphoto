@@ -800,8 +800,7 @@ class _AdminDashboardState extends State<AdminDashboard>
       await prefs.setString('jwt_token', restoreToken);
       ApiService().setToken(restoreToken);
     } else {
-      await prefs.remove('jwt_token');
-      ApiService().setToken(null);
+      ApiService().clearToken();
     }
 
     if (restoreRole != null && restoreRole.isNotEmpty) {
@@ -838,6 +837,9 @@ class _AdminDashboardState extends State<AdminDashboard>
     await prefs.remove('support_restore_company_id');
     await prefs.remove('support_restore_company_name');
     await prefs.remove('support_restore_owner_session');
+
+    // Garante que nenhuma flag da empresa suportada permaneça em cache
+    await CompanyFeaturesProvider.instance.resetToFull();
 
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(

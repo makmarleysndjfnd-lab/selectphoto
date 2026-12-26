@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../servicos/servico_api.dart';
 import '../modelos/company_features.dart';
+import '../provedores/provedor_funcionalidades_empresa.dart';
 import '../widgets/company_features_selector.dart';
 import 'painel_proprietario_integracoes.dart';
 import 'painel_proprietario_faturamento.dart';
@@ -535,6 +536,26 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
 
       _api.setToken(supportToken);
       _api.setCompanyDisplayName(compName);
+
+      // Limpa cache da empresa anterior e aplica imediatamente as flags da empresa alvo
+      await CompanyFeaturesProvider.instance.resetToFull();
+      final hasInlineFeatures =
+          res['companyFeatures'] is Map || res['planPreset'] != null;
+      if (hasInlineFeatures) {
+        await CompanyFeaturesProvider.instance.applyFromPayload(res);
+      } else {
+        try {
+          final freshFeatures = await _api.getCompanyFeatures();
+          await CompanyFeaturesProvider.instance.applyFromPayload(freshFeatures);
+        } catch (_) {
+          final fallbackFlags = _extractCompanyFlags(empresa);
+          await CompanyFeaturesProvider.instance.applyFromPayload({
+            'planPreset': empresa['planPreset']?.toString() ??
+                CompanyFeaturesEngine.deducePreset(fallbackFlags),
+            'companyFeatures': fallbackFlags,
+          });
+        }
+      }
 
       if (!mounted) return;
       Navigator.of(context).pushAndRemoveUntil(
