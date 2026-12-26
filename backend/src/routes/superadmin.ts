@@ -7,6 +7,15 @@ import { claimSupportSessionToken } from '../services/supportCentralService';
 import { recordOperationalAuditEvent } from '../services/operationalAuditService';
 import { deleteCompanyAsSuperAdmin } from '../services/companyPurgeService';
 import {
+  createCompanyAdmin,
+  createInitialCompanyAdminTx,
+  deleteCompanyAdmin,
+  getCompaniesAdminSummaries,
+  listCompanyAdmins,
+  updateCompanyAdmin,
+  validateInitialAdminInput,
+} from '../services/companyAdminManagementService';
+import {
   CompanyFeaturesValidationError,
   getCompanyFeatureCatalogPayload,
   invalidateCompanyFeaturesCache,
@@ -230,8 +239,22 @@ router.get('/companies', authenticateToken, requireSuperAdmin, async (req: AuthR
       },
       orderBy: { name: 'asc' },
     });
-    const sanitized = await Promise.all(companies.map((c) => sanitizeCompanyForSuperAdmin(c)));
-    res.json(sanitized);
+    const [sanitized, adminSummaries] = await Promise.all([
+      Promise.all(companies.map((c) => sanitizeCompanyForSuperAdmin(c))),
+      getCompaniesAdminSummaries(companies.map((c) => c.id)),
+    ]);
+    const enriched = sanitized.map((c: any) => {
+      const summary = adminSummaries.get(c.id);
+      return {
+        ...c,
+        primaryAdmin: summary?.primaryAdmin || null,
+        primaryAdminName: summary?.primaryAdminName || null,
+        primaryAdminCpf: summary?.primaryAdminCpf || null,
+        primaryAdminEmail: summary?.primaryAdminEmail || null,
+        adminsCount: summary?.adminsCount || 0,
+      };
+    });
+    res.json(enriched);
   } catch (error) {
     if (sendVaultUnavailableIfApplicable(res, error)) return;
     console.error('Error fetching companies:', error);
@@ -311,29 +334,43 @@ router.post('/companies', authenticateToken, requireSuperAdmin, async (req: Auth
         ? classification
         : 'OPERATIONAL';
 
-    const company = await prisma.company.create({
-      data: {
-        name: name.trim(),
-        tradeName: typeof tradeName === 'string' && tradeName.trim() ? tradeName.trim() : null,
-        legalName: typeof legalName === 'string' && legalName.trim() ? legalName.trim() : null,
-        cnpj: typeof cnpj === 'string' && cnpj.trim() ? cnpj.replace(/\D/g, '') : null,
-        adminContactName: typeof adminContactName === 'string' && adminContactName.trim() ? adminContactName.trim() : null,
-        adminContactEmail: typeof adminContactEmail === 'string' && adminContactEmail.trim() ? adminContactEmail.trim().toLowerCase() : null,
-        adminContactPhone: typeof adminContactPhone === 'string' && adminContactPhone.trim() ? adminContactPhone.trim() : null,
-        contractNotes: typeof contractNotes === 'string' && contractNotes.trim() ? contractNotes.trim() : null,
-        planLimit: planLimit || 500,
-        platformFeeBps: feeBps,
-        classification: normalizedClassification,
-        planPreset: normalizedFeatures.planPreset,
-        featureFlags: hasExplicitFeatures
-          ? (normalizedFeatures.features as unknown as Prisma.InputJsonValue)
-          : Prisma.JsonNull,
-        commercialStatus: validCommStatus,
-        commercialStatusReason: typeof commercialStatusReason === 'string' && commercialStatusReason.trim() ? commercialStatusReason.trim() : null,
-        status: isSusp ? 'SUSPENDED' : 'ACTIVE',
-        isActive: !isSusp,
-        ...(isSusp ? { suspensionReason: commercialStatusReason || 'Suspensa no cadastro', suspendedAt: new Date(), suspendedByUserId: req.user?.id || null } : {}),
-      },
+    const validatedInitialAdmin = await validateInitialAdminInput(req.body);
+
+    const { company, initialAdmin } = await prisma.$transaction(async (tx) => {
+      const createdCompany = await tx.company.create({
+        data: {
+          name: name.trim(),
+          tradeName: typeof tradeName === 'string' && tradeName.trim() ? tradeName.trim() : null,
+          legalName: typeof legalName === 'string' && legalName.trim() ? legalName.trim() : null,
+          cnpj: typeof cnpj === 'string' && cnpj.trim() ? cnpj.replace(/\D/g, '') : null,
+          adminContactName: typeof adminContactName === 'string' && adminContactName.trim()
+            ? adminContactName.trim()
+            : (validatedInitialAdmin?.name || null),
+          adminContactEmail: typeof adminContactEmail === 'string' && adminContactEmail.trim()
+            ? adminContactEmail.trim().toLowerCase()
+            : (validatedInitialAdmin?.email || null),
+          adminContactPhone: typeof adminContactPhone === 'string' && adminContactPhone.trim() ? adminContactPhone.trim() : null,
+          contractNotes: typeof contractNotes === 'string' && contractNotes.trim() ? contractNotes.trim() : null,
+          planLimit: planLimit || 500,
+          platformFeeBps: feeBps,
+          classification: normalizedClassification,
+          planPreset: normalizedFeatures.planPreset,
+          featureFlags: hasExplicitFeatures
+            ? (normalizedFeatures.features as unknown as Prisma.InputJsonValue)
+            : Prisma.JsonNull,
+          commercialStatus: validCommStatus,
+          commercialStatusReason: typeof commercialStatusReason === 'string' && commercialStatusReason.trim() ? commercialStatusReason.trim() : null,
+          status: isSusp ? 'SUSPENDED' : 'ACTIVE',
+          isActive: !isSusp,
+          ...(isSusp ? { suspensionReason: commercialStatusReason || 'Suspensa no cadastro', suspendedAt: new Date(), suspendedByUserId: req.user?.id || null } : {}),
+        },
+      });
+
+      const createdAdmin = validatedInitialAdmin
+        ? await createInitialCompanyAdminTx(tx, createdCompany.id, validatedInitialAdmin)
+        : null;
+
+      return { company: createdCompany, initialAdmin: createdAdmin };
     });
     invalidateCompanyFeaturesCache(company.id);
 
@@ -389,11 +426,31 @@ router.post('/companies', authenticateToken, requireSuperAdmin, async (req: Auth
     }
 
     const refreshed = await prisma.company.findUniqueOrThrow({ where: { id: company.id } });
-    res.status(201).json(await sanitizeCompanyForSuperAdmin(refreshed));
+    const sanitized = await sanitizeCompanyForSuperAdmin(refreshed);
+    res.status(201).json({
+      ...sanitized,
+      initialAdmin,
+      primaryAdmin: initialAdmin
+        ? {
+            id: initialAdmin.id,
+            name: initialAdmin.name,
+            cpf: initialAdmin.cpf,
+            email: initialAdmin.email,
+            active: initialAdmin.active,
+          }
+        : null,
+      primaryAdminName: initialAdmin?.name || null,
+      primaryAdminCpf: initialAdmin?.cpf || null,
+      primaryAdminEmail: initialAdmin?.email || null,
+      adminsCount: initialAdmin ? 1 : 0,
+    });
   } catch (error: any) {
     if (sendVaultUnavailableIfApplicable(res, error)) return;
     if (error?.status) {
-      res.status(error.status).json({ error: error.message });
+      res.status(error.status).json({
+        error: error.message,
+        ...(error.code ? { code: error.code } : {}),
+      });
       return;
     }
     console.error('Error creating company:', error);
@@ -1309,6 +1366,80 @@ router.post('/impersonate/:companyId', authenticateToken, requireSuperAdmin, asy
     }
     console.error('Error starting authorized support session:', error);
     res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ============================================================================
+// ETAPA 66: GESTÃO DE ADMINISTRADORES DA EMPRESA PELO SUPERADMIN
+// ============================================================================
+
+router.get('/companies/:companyId/admins', authenticateToken, requireSuperAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const companyId = String(req.params.companyId || '').trim();
+    const admins = await listCompanyAdmins(companyId);
+    return res.json(admins);
+  } catch (error: any) {
+    if (error?.status) {
+      return res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
+    }
+    console.error('Error listing company admins:', error);
+    return res.status(500).json({ error: 'Erro ao listar administradores da empresa.' });
+  }
+});
+
+router.post('/companies/:companyId/admins', authenticateToken, requireSuperAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const companyId = String(req.params.companyId || '').trim();
+    const created = await createCompanyAdmin(companyId, req.body, {
+      userId: req.user!.id,
+      userName: req.user!.name || 'SuperAdmin',
+      ipAddress: req.ip || null,
+    });
+    return res.status(201).json(created);
+  } catch (error: any) {
+    if (error?.status) {
+      return res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
+    }
+    console.error('Error creating company admin:', error);
+    return res.status(500).json({ error: 'Erro ao cadastrar administrador da empresa.' });
+  }
+});
+
+router.put('/companies/:companyId/admins/:userId', authenticateToken, requireSuperAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const companyId = String(req.params.companyId || '').trim();
+    const userId = String(req.params.userId || '').trim();
+    const updated = await updateCompanyAdmin(companyId, userId, req.body, {
+      userId: req.user!.id,
+      userName: req.user!.name || 'SuperAdmin',
+      ipAddress: req.ip || null,
+    });
+    return res.json(updated);
+  } catch (error: any) {
+    if (error?.status) {
+      return res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
+    }
+    console.error('Error updating company admin:', error);
+    return res.status(500).json({ error: 'Erro ao atualizar administrador da empresa.' });
+  }
+});
+
+router.delete('/companies/:companyId/admins/:userId', authenticateToken, requireSuperAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const companyId = String(req.params.companyId || '').trim();
+    const userId = String(req.params.userId || '').trim();
+    const result = await deleteCompanyAdmin(companyId, userId, {
+      userId: req.user!.id,
+      userName: req.user!.name || 'SuperAdmin',
+      ipAddress: req.ip || null,
+    });
+    return res.json(result);
+  } catch (error: any) {
+    if (error?.status) {
+      return res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
+    }
+    console.error('Error deleting company admin:', error);
+    return res.status(500).json({ error: 'Erro ao excluir administrador da empresa.' });
   }
 });
 

@@ -2088,7 +2088,8 @@ model CompanyOperationalConfig {
   creditLateFinePercent            Float    @default(2.0)
   creditDaysToCollectionQueue      Int      @default(5)
   creditDaysToSerasaEligible       Int      @default(30)
-  maxBatchReturnDays               Int      @default(15)
+  batchReturnAlertEnabled          Boolean  @default(true)
+  maxBatchReturnDays               Int?     @default(15)
   maxSimultaneousBooksPerSeller    Int?
   whatsappCreditCollectionTemplate String?  @db.Text
   whatsappAdvanceNoticeTemplate    String?  @db.Text

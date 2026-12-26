@@ -23,6 +23,15 @@ import {
   normalizeAndValidateCompanyFeatures,
   resolveCompanyFeatures,
 } from '../services/companyFeaturesService';
+import {
+  createCompanyAdmin,
+  createInitialCompanyAdminTx,
+  deleteCompanyAdmin,
+  getCompaniesAdminSummaries,
+  listCompanyAdmins,
+  updateCompanyAdmin,
+  validateInitialAdminInput,
+} from '../services/companyAdminManagementService';
 
 const router = Router();
 
@@ -277,9 +286,11 @@ router.get(
       });
 
       const now = new Date();
+      const adminSummaries = await getCompaniesAdminSummaries(companies.map((c) => c.id));
 
       const result = companies.map((c) => {
         const latestRate = c.platformRates[0] || null;
+        const adminSummary = adminSummaries.get(c.id);
         const isCurrentlyEffective =
           latestRate &&
           new Date(latestRate.effectiveFrom) <= now &&
@@ -331,6 +342,11 @@ router.get(
           soloMode: resolvedFeatures.soloMode,
           enabledFeaturesCount: resolvedFeatures.enabledCount,
           totalFeaturesCount: resolvedFeatures.totalCount,
+          primaryAdmin: adminSummary?.primaryAdmin || null,
+          primaryAdminName: adminSummary?.primaryAdminName || null,
+          primaryAdminCpf: adminSummary?.primaryAdminCpf || null,
+          primaryAdminEmail: adminSummary?.primaryAdminEmail || null,
+          adminsCount: adminSummary?.adminsCount || 0,
           isActive: c.isActive,
           adminContactName: c.adminContactName,
           adminContactEmail: c.adminContactEmail,
@@ -645,27 +661,52 @@ router.post(
           ? classification
           : 'OPERATIONAL';
 
-      const company = await prisma.company.create({
-        data: {
-          name: name.trim(),
-          cnpj: cnpj && cnpj.trim().length > 0 ? cnpj.replace(/\D/g, '') : null,
-          legalName: legalName ? legalName.trim() : null,
-          tradeName: tradeName ? tradeName.trim() : null,
-          adminContactName: adminContactName ? adminContactName.trim() : null,
-          adminContactEmail: adminContactEmail ? adminContactEmail.trim().toLowerCase() : null,
-          adminContactPhone: adminContactPhone ? adminContactPhone.trim() : null,
-          contractNotes: contractNotes ? contractNotes.trim() : null,
-          planLimit: typeof planLimit === 'number' && planLimit > 0 ? planLimit : 500,
-          platformFeeBps: initialRatePercentage !== undefined && initialRatePercentage !== null ? Math.round(Number(initialRatePercentage) * 100) : 250,
-          classification: normalizedClassification,
-          planPreset: normalizedFeatures.planPreset,
-          featureFlags: hasExplicitFeatures
-            ? (normalizedFeatures.features as unknown as Prisma.InputJsonValue)
-            : Prisma.JsonNull,
-          status: 'ACTIVE',
-          commercialStatus: 'ACTIVE',
-          isActive: true,
-        },
+      let validatedInitialAdmin = null;
+      try {
+        validatedInitialAdmin = await validateInitialAdminInput(req.body);
+      } catch (adminErr: any) {
+        if (adminErr?.status) {
+          return res.status(adminErr.status).json({
+            error: adminErr.message,
+            ...(adminErr.code ? { code: adminErr.code } : {}),
+          });
+        }
+        throw adminErr;
+      }
+
+      const { company, initialAdmin } = await prisma.$transaction(async (tx) => {
+        const createdCompany = await tx.company.create({
+          data: {
+            name: name.trim(),
+            cnpj: cnpj && cnpj.trim().length > 0 ? cnpj.replace(/\D/g, '') : null,
+            legalName: legalName ? legalName.trim() : null,
+            tradeName: tradeName ? tradeName.trim() : null,
+            adminContactName: adminContactName
+              ? adminContactName.trim()
+              : (validatedInitialAdmin?.name || null),
+            adminContactEmail: adminContactEmail
+              ? adminContactEmail.trim().toLowerCase()
+              : (validatedInitialAdmin?.email || null),
+            adminContactPhone: adminContactPhone ? adminContactPhone.trim() : null,
+            contractNotes: contractNotes ? contractNotes.trim() : null,
+            planLimit: typeof planLimit === 'number' && planLimit > 0 ? planLimit : 500,
+            platformFeeBps: initialRatePercentage !== undefined && initialRatePercentage !== null ? Math.round(Number(initialRatePercentage) * 100) : 250,
+            classification: normalizedClassification,
+            planPreset: normalizedFeatures.planPreset,
+            featureFlags: hasExplicitFeatures
+              ? (normalizedFeatures.features as unknown as Prisma.InputJsonValue)
+              : Prisma.JsonNull,
+            status: 'ACTIVE',
+            commercialStatus: 'ACTIVE',
+            isActive: true,
+          },
+        });
+
+        const createdAdmin = validatedInitialAdmin
+          ? await createInitialCompanyAdminTx(tx, createdCompany.id, validatedInitialAdmin)
+          : null;
+
+        return { company: createdCompany, initialAdmin: createdAdmin };
       });
       invalidateCompanyFeaturesCache(company.id);
 
@@ -717,6 +758,20 @@ router.post(
         soloMode: normalizedFeatures.soloMode,
         enabledFeaturesCount: normalizedFeatures.enabledCount,
         totalFeaturesCount: normalizedFeatures.totalCount,
+        initialAdmin,
+        primaryAdmin: initialAdmin
+          ? {
+              id: initialAdmin.id,
+              name: initialAdmin.name,
+              cpf: initialAdmin.cpf,
+              email: initialAdmin.email,
+              active: initialAdmin.active,
+            }
+          : null,
+        primaryAdminName: initialAdmin?.name || null,
+        primaryAdminCpf: initialAdmin?.cpf || null,
+        primaryAdminEmail: initialAdmin?.email || null,
+        adminsCount: initialAdmin ? 1 : 0,
       });
     } catch (error) {
       console.error('Erro ao cadastrar empresa:', error);
@@ -1264,6 +1319,101 @@ router.get(
     } catch (error) {
       console.error('Erro ao consultar logs de auditoria:', error);
       res.status(500).json({ error: 'Erro interno ao consultar logs de auditoria.' });
+    }
+  }
+);
+
+// ── Etapa 66: Gestão de Administradores da Empresa na Central do Proprietário ─
+
+router.get(
+  '/companies/:companyId/admins',
+  authenticateToken,
+  requireCapability(['CONTRACT_MANAGEMENT', 'PLATFORM_FINANCE']),
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const companyId = String(req.params.companyId || '').trim();
+      const admins = await listCompanyAdmins(companyId);
+      return res.json(admins);
+    } catch (error: any) {
+      if (error?.status) {
+        return res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
+      }
+      console.error('Erro ao listar administradores da empresa:', error);
+      return res.status(500).json({ error: 'Erro interno ao listar administradores da empresa.' });
+    }
+  }
+);
+
+router.post(
+  '/companies/:companyId/admins',
+  authenticateToken,
+  requireCapability('CONTRACT_MANAGEMENT'),
+  requireStepUpAuth,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const companyId = String(req.params.companyId || '').trim();
+      const created = await createCompanyAdmin(companyId, req.body, {
+        userId: req.user!.id,
+        userName: req.user!.name || 'Proprietário',
+        ipAddress: req.ip || null,
+      });
+      return res.status(201).json(created);
+    } catch (error: any) {
+      if (error?.status) {
+        return res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
+      }
+      console.error('Erro ao criar administrador da empresa:', error);
+      return res.status(500).json({ error: 'Erro interno ao cadastrar administrador da empresa.' });
+    }
+  }
+);
+
+router.put(
+  '/companies/:companyId/admins/:userId',
+  authenticateToken,
+  requireCapability('CONTRACT_MANAGEMENT'),
+  requireStepUpAuth,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const companyId = String(req.params.companyId || '').trim();
+      const userId = String(req.params.userId || '').trim();
+      const updated = await updateCompanyAdmin(companyId, userId, req.body, {
+        userId: req.user!.id,
+        userName: req.user!.name || 'Proprietário',
+        ipAddress: req.ip || null,
+      });
+      return res.json(updated);
+    } catch (error: any) {
+      if (error?.status) {
+        return res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
+      }
+      console.error('Erro ao editar administrador da empresa:', error);
+      return res.status(500).json({ error: 'Erro interno ao atualizar administrador da empresa.' });
+    }
+  }
+);
+
+router.delete(
+  '/companies/:companyId/admins/:userId',
+  authenticateToken,
+  requireCapability('CONTRACT_MANAGEMENT'),
+  requireStepUpAuth,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const companyId = String(req.params.companyId || '').trim();
+      const userId = String(req.params.userId || '').trim();
+      const result = await deleteCompanyAdmin(companyId, userId, {
+        userId: req.user!.id,
+        userName: req.user!.name || 'Proprietário',
+        ipAddress: req.ip || null,
+      });
+      return res.json(result);
+    } catch (error: any) {
+      if (error?.status) {
+        return res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
+      }
+      console.error('Erro ao excluir administrador da empresa:', error);
+      return res.status(500).json({ error: 'Erro interno ao remover administrador da empresa.' });
     }
   }
 );

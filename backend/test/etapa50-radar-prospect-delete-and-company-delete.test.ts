@@ -432,12 +432,16 @@ test('3. Exclusão segura de empresa via DELETE /api/superadmin/companies/:id (2
     });
     assert.equal(forbiddenResp.status, 403);
 
-    // 3b. Trava impedindo excluir a própria empresa vinculada ao SuperAdmin -> 400
+    // 3b. Etapa 66: SuperAdmin independente pode excluir inclusive a empresa anteriormente vinculada a ele,
+    // sendo desvinculado para companyId = null sem perder seu próprio acesso
     const selfResp = await fetch(`${baseUrl}/api/superadmin/companies/${ctxOwn.company.id}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${superAdminToken}` },
     });
-    assert.equal(selfResp.status, 400);
+    assert.equal(selfResp.status, 200);
+    const survivingSuperAdmin = await prisma.user.findUnique({ where: { id: superAdmin.id } });
+    assert.ok(survivingSuperAdmin, 'SUPER_ADMIN deve permanecer intacto após excluir a empresa vinculada');
+    assert.equal(survivingSuperAdmin.companyId, null, 'SUPER_ADMIN deve ser desvinculado para companyId = null');
 
     // 3c. Empresa inexistente -> 404
     const missingResp = await fetch(`${baseUrl}/api/superadmin/companies/${randomUUID()}`, {

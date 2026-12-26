@@ -24,7 +24,8 @@ export interface CompanyOperationalConfigValues {
   creditLateFinePercent: number;
   creditDaysToCollectionQueue: number;
   creditDaysToSerasaEligible: number;
-  maxBatchReturnDays: number;
+  batchReturnAlertEnabled: boolean;
+  maxBatchReturnDays: number | null;
   maxSimultaneousBooksPerSeller: number | null;
   whatsappCreditCollectionTemplate: string | null;
   whatsappAdvanceNoticeTemplate: string | null;
@@ -94,6 +95,7 @@ export const DEFAULT_COMPANY_OPERATIONAL_CONFIG: CompanyOperationalConfigValues 
   creditLateFinePercent: 2.0,
   creditDaysToCollectionQueue: 5,
   creditDaysToSerasaEligible: 30,
+  batchReturnAlertEnabled: true,
   maxBatchReturnDays: 15,
   maxSimultaneousBooksPerSeller: null,
   whatsappCreditCollectionTemplate: null,
@@ -433,14 +435,39 @@ export function normalizeCompanyOperationalConfigValues(
       'creditDaysToSerasaEligible',
       strict
     ),
-    maxBatchReturnDays: parseBoundedInt(
-      raw?.maxBatchReturnDays,
-      DEFAULT_COMPANY_OPERATIONAL_CONFIG.maxBatchReturnDays,
-      1,
-      365,
-      'maxBatchReturnDays',
-      strict
-    ),
+    ...(() => {
+      const rawBatchDays = raw?.maxBatchReturnDays;
+      const isBatchDaysExplicitlyEmpty =
+        rawBatchDays === null ||
+        (typeof rawBatchDays === 'string' && rawBatchDays.trim() === '');
+
+      const hasExplicitEnabled =
+        raw?.batchReturnAlertEnabled !== undefined && raw?.batchReturnAlertEnabled !== null;
+      const batchReturnAlertEnabled = hasExplicitEnabled
+        ? Boolean(raw.batchReturnAlertEnabled)
+        : isBatchDaysExplicitlyEmpty
+          ? false
+          : DEFAULT_COMPANY_OPERATIONAL_CONFIG.batchReturnAlertEnabled;
+
+      let maxBatchReturnDays: number | null;
+      if (isBatchDaysExplicitlyEmpty) {
+        maxBatchReturnDays = null;
+      } else if (rawBatchDays === undefined) {
+        maxBatchReturnDays = batchReturnAlertEnabled
+          ? DEFAULT_COMPANY_OPERATIONAL_CONFIG.maxBatchReturnDays
+          : null;
+      } else {
+        maxBatchReturnDays = parseOptionalPositiveInt(
+          rawBatchDays,
+          1,
+          365,
+          'maxBatchReturnDays',
+          strict
+        );
+      }
+
+      return { batchReturnAlertEnabled, maxBatchReturnDays };
+    })(),
     maxSimultaneousBooksPerSeller:
       raw?.maxSimultaneousBooksPerSeller !== undefined
         ? parseOptionalPositiveInt(
@@ -682,6 +709,7 @@ export async function upsertCompanyOperationalConfig(
         creditLateFinePercent: previous.creditLateFinePercent,
         creditDaysToCollectionQueue: previous.creditDaysToCollectionQueue,
         creditDaysToSerasaEligible: previous.creditDaysToSerasaEligible,
+        batchReturnAlertEnabled: previous.batchReturnAlertEnabled,
         maxBatchReturnDays: previous.maxBatchReturnDays,
         maxSimultaneousBooksPerSeller: previous.maxSimultaneousBooksPerSeller,
         companyLogoUrl: previous.companyLogoUrl,
@@ -708,6 +736,7 @@ export async function upsertCompanyOperationalConfig(
         creditLateFinePercent: nextValues.creditLateFinePercent,
         creditDaysToCollectionQueue: nextValues.creditDaysToCollectionQueue,
         creditDaysToSerasaEligible: nextValues.creditDaysToSerasaEligible,
+        batchReturnAlertEnabled: nextValues.batchReturnAlertEnabled,
         maxBatchReturnDays: nextValues.maxBatchReturnDays,
         maxSimultaneousBooksPerSeller: nextValues.maxSimultaneousBooksPerSeller,
         companyLogoUrl: nextValues.companyLogoUrl,

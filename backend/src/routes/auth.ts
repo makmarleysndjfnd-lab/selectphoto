@@ -103,10 +103,11 @@ router.get('/session', authenticateToken, async (req: AuthRequest, res: Response
 
 
 router.post('/login', loginRateLimiter, async (req: Request, res: Response) => {
-  const { cpf, password, deviceId } = req.body;
+  const { cpf, email, login, password, deviceId } = req.body;
+  const rawIdentifier = String(cpf ?? login ?? email ?? '').trim();
 
-  if (!cpf || !password) {
-    res.status(400).json({ error: 'CPF and password are required' });
+  if (!rawIdentifier || !password) {
+    res.status(400).json({ error: 'CPF/e-mail e senha são obrigatórios' });
     return;
   }
 
@@ -118,10 +119,27 @@ router.post('/login', loginRateLimiter, async (req: Request, res: Response) => {
   }
 
   try {
-    const user = await prisma.user.findUnique({
-      where: { cpf: String(cpf).trim() },
-      include: { company: true },
-    });
+    let user = null;
+    if (rawIdentifier.includes('@')) {
+      user = await prisma.user.findFirst({
+        where: { email: { equals: rawIdentifier.toLowerCase(), mode: 'insensitive' } },
+        include: { company: true },
+      });
+    } else {
+      user = await prisma.user.findUnique({
+        where: { cpf: rawIdentifier },
+        include: { company: true },
+      });
+      if (!user) {
+        const digitsOnly = rawIdentifier.replace(/\D/g, '');
+        if (digitsOnly && digitsOnly !== rawIdentifier) {
+          user = await prisma.user.findUnique({
+            where: { cpf: digitsOnly },
+            include: { company: true },
+          });
+        }
+      }
+    }
 
     if (!user) {
       res.status(401).json({ error: 'Invalid credentials' });

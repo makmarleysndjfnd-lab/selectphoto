@@ -667,7 +667,12 @@ router.get('/pending-returns', authMiddleware, requireAdminOrSupervisor, require
         }
 
         const opCfgForReturns = companyId ? await getCompanyOperationalConfig(companyId) : null;
-        const maxBatchReturnDays = opCfgForReturns?.maxBatchReturnDays ?? 15;
+        const batchReturnAlertEnabled = opCfgForReturns ? opCfgForReturns.batchReturnAlertEnabled : true;
+        const rawMaxBatchDays = opCfgForReturns ? opCfgForReturns.maxBatchReturnDays : 15;
+        const maxBatchReturnDays =
+            batchReturnAlertEnabled && rawMaxBatchDays !== null && rawMaxBatchDays > 0
+                ? rawMaxBatchDays
+                : null;
         const nowMs = Date.now();
 
         const groups = Array.from(groupsMap.values())
@@ -689,13 +694,16 @@ router.get('/pending-returns', authMiddleware, requireAdminOrSupervisor, require
                     oldestRefMs !== null
                         ? Math.max(0, Math.floor((nowMs - oldestRefMs) / (24 * 3600 * 1000)))
                         : 0;
-                const isOverdueReturn = g.pendingCount > 0 && daysOpen > maxBatchReturnDays;
+                const isOverdueReturn =
+                    maxBatchReturnDays !== null && g.pendingCount > 0 && daysOpen > maxBatchReturnDays;
                 return {
                     ...g,
                     daysOpen,
+                    batchReturnAlertEnabled: maxBatchReturnDays !== null,
                     maxBatchReturnDays,
                     isOverdueReturn,
-                    overdueReturnDays: Math.max(0, daysOpen - maxBatchReturnDays),
+                    overdueReturnDays:
+                        maxBatchReturnDays !== null ? Math.max(0, daysOpen - maxBatchReturnDays) : 0,
                 };
             })
             .sort(
@@ -706,6 +714,7 @@ router.get('/pending-returns', authMiddleware, requireAdminOrSupervisor, require
         const totalExpected = totalPending + totalScanned;
 
         res.json({
+            batchReturnAlertEnabled: maxBatchReturnDays !== null,
             maxBatchReturnDays,
             totalPending,
             totalScanned,
@@ -1584,10 +1593,17 @@ router.get('/batch', authMiddleware, requireCompanyFeature('rotasLotes'), async 
         });
 
         const includeConcluded = req.query.includeConcluded === 'true';
-        const opCfgByCompany = new Map<string, number>();
+        const opCfgByCompany = new Map<string, { enabled: boolean; maxDays: number | null }>();
         if (companyId) {
             const cfg = await getCompanyOperationalConfig(companyId);
-            opCfgByCompany.set(companyId, cfg.maxBatchReturnDays);
+            const effectiveMax =
+                cfg.batchReturnAlertEnabled && cfg.maxBatchReturnDays !== null && cfg.maxBatchReturnDays > 0
+                    ? cfg.maxBatchReturnDays
+                    : null;
+            opCfgByCompany.set(companyId, {
+                enabled: effectiveMax !== null,
+                maxDays: effectiveMax,
+            });
         }
         const nowBatchMs = Date.now();
 
@@ -1651,8 +1667,9 @@ router.get('/batch', authMiddleware, requireCompanyFeature('rotasLotes'), async 
                 ? []
                 : (includeConcluded ? allClients : activePrimaryClients);
 
-            const maxReturnDaysForBatch =
-                (batch.companyId ? opCfgByCompany.get(batch.companyId) : undefined) ?? 15;
+            const batchAlertCfg = batch.companyId ? opCfgByCompany.get(batch.companyId) : undefined;
+            const maxReturnDaysForBatch = batchAlertCfg ? batchAlertCfg.maxDays : 15;
+            const batchReturnAlertEnabled = batchAlertCfg ? batchAlertCfg.enabled : true;
             const daysOpen = Math.max(
                 0,
                 Math.floor((nowBatchMs - new Date(batch.date).getTime()) / (24 * 3600 * 1000))
@@ -1660,15 +1677,22 @@ router.get('/batch', authMiddleware, requireCompanyFeature('rotasLotes'), async 
             const hasPendingOperationalBooks =
                 activePrimaryClients.length > 0 || reboloCount > 0;
             const isOverdueReturn =
-                hasPendingOperationalBooks && daysOpen > maxReturnDaysForBatch;
+                batchReturnAlertEnabled &&
+                maxReturnDaysForBatch !== null &&
+                hasPendingOperationalBooks &&
+                daysOpen > maxReturnDaysForBatch;
 
             return {
                 ...batch,
                 totalProduced,
                 daysOpen,
+                batchReturnAlertEnabled,
                 maxBatchReturnDays: maxReturnDaysForBatch,
                 isOverdueReturn,
-                overdueReturnDays: Math.max(0, daysOpen - maxReturnDaysForBatch),
+                overdueReturnDays:
+                    batchReturnAlertEnabled && maxReturnDaysForBatch !== null
+                        ? Math.max(0, daysOpen - maxReturnDaysForBatch)
+                        : 0,
                 cities: distinctCities,
                 assignedSellers,
                 clients: clientsForResponse,

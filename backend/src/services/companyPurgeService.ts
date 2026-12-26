@@ -179,28 +179,14 @@ async function executeCompanyPurgeInternal(params: {
     throw { status: 400, error: 'COMPANY_ID_REQUIRED', message: 'ID da empresa é obrigatório.' };
   }
 
-  let effectiveActorCompanyId = params.actorCompanyId ?? null;
-  if (!effectiveActorCompanyId && params.actorUserId) {
-    const actor = await prisma.user.findUnique({
-      where: { id: params.actorUserId },
-      select: { companyId: true },
-    });
-    effectiveActorCompanyId = actor?.companyId ?? null;
-  }
-
-  if (effectiveActorCompanyId && effectiveActorCompanyId === companyId) {
-    throw {
-      status: 400,
-      error: 'CANNOT_DELETE_OWN_COMPANY',
-      message: 'Não é possível excluir a própria empresa vinculada ao SuperAdmin logado.',
-    };
-  }
-
-  if (companyId === PROJECT_COMPANY_ID) {
+  // Proteção da empresa principal operacional aplicada somente em purges automáticos/em lote TEST_DEMO.
+  // Na exclusão individual deliberada pelo SuperAdmin, o SuperAdmin é 100% independente de qualquer empresa
+  // e é desvinculado (companyId: null, teamId: null) dentro da transação sem nunca ser apagado.
+  if (params.requireTestDemoClassification && companyId === PROJECT_COMPANY_ID) {
     throw {
       status: 403,
       error: 'PROTECTED_PROJECT_COMPANY',
-      message: 'A empresa operacional principal do projeto é protegida e nunca pode ser excluída.',
+      message: 'A empresa operacional principal do projeto é protegida na limpeza de testes/demo.',
     };
   }
 
@@ -256,7 +242,7 @@ async function executeCompanyPurgeInternal(params: {
       if (superAdminIds.length > 0) {
         await tx.user.updateMany({
           where: { id: { in: superAdminIds }, companyId },
-          data: { companyId: null },
+          data: { companyId: null, teamId: null },
         });
       }
 
