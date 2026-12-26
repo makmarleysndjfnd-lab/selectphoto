@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import { prisma } from '../services/prisma';
 import { authenticateToken, AuthRequest } from '../middleware/authMiddleware';
+import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
 import { translatePaymentMethodPt } from '../services/buyerConfirmationService';
 import { getOpenAdvancesStatsSummary } from '../services/staffAdvanceService';
 import { getSaleNetValue, isSaleCancelled } from '../utils/saleNetHelper';
@@ -21,7 +22,7 @@ const getOpenAIClient = () => {
 };
 
 // GET /api/stats/books — todas as métricas do BI de Books
-router.get('/books', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.get('/books', authenticateToken, requireCompanyFeature('estatisticasBi'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     if (!companyId) return res.status(403).json({ error: 'Sem empresa associada' });
@@ -553,7 +554,7 @@ router.get('/books', authenticateToken, async (req: AuthRequest, res: Response) 
 });
 
 // POST /api/stats/books/ai-insights
-router.post('/books/ai-insights', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/books/ai-insights', authenticateToken, requireCompanyFeature('estatisticasBi'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     if (!companyId) return res.status(403).json({ error: 'Sem empresa associada' });
@@ -603,7 +604,7 @@ Retorne SOMENTE um array JSON: [{"emoji": "emoji aqui", "insight": "Texto do ins
 });
 
 // GET /api/stats/rebolos
-router.get('/rebolos', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.get('/rebolos', authenticateToken, requireCompanyFeature('rebolo'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     if (!companyId) return res.status(403).json({ error: 'Sem empresa associada' });

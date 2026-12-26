@@ -1,9 +1,11 @@
 import express, { Response } from 'express';
 import { prisma } from '../services/prisma';
 import { authenticateToken, AuthRequest } from '../middleware/authMiddleware';
+import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
 import { toBrtStartOfDay, toBrtEndOfDay, getBrtMonthRange } from '../utils/brtDate';
 
 const router = express.Router();
+router.use(authenticateToken, requireCompanyFeature('agendaLembretes'));
 
 
 const SAO_PAULO_OFFSET_MS = -3 * 60 * 60 * 1000;

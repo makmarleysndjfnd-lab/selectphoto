@@ -1,6 +1,7 @@
 import express, { Response } from 'express';
 import { prisma } from '../services/prisma';
 import { authenticateToken as authMiddleware, AuthRequest, requireAdminOrSupervisor } from '../middleware/authMiddleware';
+import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
 import {
   ADMIN_COVER_ROLES,
   reconcileCompanyCoverStock,
@@ -8,6 +9,7 @@ import {
 } from '../services/coverStockService';
 
 const router = express.Router();
+router.use(authMiddleware, requireCompanyFeature('estoqueCapas'));
 
 
 // Helper de validação estrita de inteiros sem truncamento decimal

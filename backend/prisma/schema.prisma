@@ -54,6 +54,10 @@ model Company {
   geminiMonthlyLimitCalls Int       @default(200)
   asaasMonthlyLimitCalls  Int       @default(500)
 
+  // Etapa 59: Módulos Personalizáveis por Empresa (Feature Flags & Presets)
+  planPreset              String    @default("FULL") // FULL | SOLO_SELLER | SIMPLE_SALES | CUSTOM
+  featureFlags            Json?     // null ou chaves ausentes assumem true (100% retrocompatível)
+
   users                User[]
   teams                Team[]
   clients              Client[]

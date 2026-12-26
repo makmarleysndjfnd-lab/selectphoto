@@ -1,6 +1,7 @@
 import express, { Response } from 'express';
 import { prisma } from '../services/prisma';
 import { authenticateToken, AuthRequest, requireAdminOrSupervisor } from '../middleware/authMiddleware';
+import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
 import {
   resolveSellerCommissionRate,
   resolveHistoricalSaleCommissionRate,
@@ -34,7 +35,7 @@ function parseFinanceDateBound(raw: string | undefined, boundary: 'start' | 'end
 
 
 // Get financial overview global (Admin or Supervisor)
-router.get('/overview', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.get('/overview', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('saudeEmpresa'), async (req: AuthRequest, res: Response) => {
   try {
     const userCompanyId = req.user?.companyId;
     if (!userCompanyId && req.user?.role !== 'SUPER_ADMIN') {
@@ -475,7 +476,7 @@ router.get('/overview', authenticateToken, requireAdminOrSupervisor, async (req:
 });
 
 // Get pending costs for audit (Admin or Supervisor)
-router.get('/pending-costs', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.get('/pending-costs', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('custosViagem'), async (req: AuthRequest, res: Response) => {
   try {
     const userCompanyId = req.user?.companyId;
     if (!userCompanyId && req.user?.role !== 'SUPER_ADMIN') {
@@ -498,7 +499,7 @@ router.get('/pending-costs', authenticateToken, requireAdminOrSupervisor, async 
 });
 
 // Approve or Reject a cost (Admin or Supervisor)
-router.put('/costs/:id/status', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.put('/costs/:id/status', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('custosViagem'), async (req: AuthRequest, res: Response) => {
   try {
     const id = req.params.id as string;
     const { status } = req.body;
@@ -536,7 +537,7 @@ router.put('/costs/:id/status', authenticateToken, requireAdminOrSupervisor, asy
 });
 
 // Health Dashboard (Admin or Supervisor)
-router.get('/health', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.get('/health', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('saudeEmpresa'), async (req: AuthRequest, res: Response) => {
   try {
     const userCompanyId = req.user?.companyId;
     if (!userCompanyId && req.user?.role !== 'SUPER_ADMIN') {
@@ -652,7 +653,7 @@ router.get('/health', authenticateToken, requireAdminOrSupervisor, async (req: A
 });
 
 // Edit a cost (Admin or Supervisor)
-router.put('/costs/:id', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.put('/costs/:id', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('custosViagem'), async (req: AuthRequest, res: Response) => {
   try {
     const id = req.params.id as string;
     const { amount, category, description, paymentMethod, status } = req.body;

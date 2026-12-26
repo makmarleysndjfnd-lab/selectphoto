@@ -6,6 +6,7 @@
  */
 
 import { prisma } from './prisma';
+import { getCompanyFeaturesById } from './companyFeaturesService';
 import { resolveCompanyIntegration } from './integrationResolver';
 import { recordCompanyApiUsageLog } from './apiUsageService';
 
@@ -962,6 +963,20 @@ export async function processAsaasSyncQueue(limit = 10): Promise<{ processed: nu
       const isExistingChargeMutation =
         (item.action === 'RECEIVE_IN_CASH' || item.action === 'UPDATE_CHARGE' || item.action === 'CANCEL_CHARGE') &&
         Boolean(p.asaasPaymentId);
+
+      if (!isExistingChargeMutation && item.companyId) {
+        const compFeatures = await getCompanyFeaturesById(item.companyId);
+        if (!compFeatures.features.boletosAsaas) {
+          await prisma.asaasSyncQueue.update({
+            where: { id: item.id },
+            data: {
+              status: 'PENDING_ACTIVATION',
+              lastError: 'Módulo Boletos/Asaas desabilitado no plano da empresa. Tarefa pausada.',
+            },
+          });
+          continue;
+        }
+      }
 
       const config = isExistingChargeMutation
         ? await getCompanyAsaasConfigForExistingCharge(item.companyId, p.asaasPaymentId)

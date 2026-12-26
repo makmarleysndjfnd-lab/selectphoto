@@ -7,6 +7,10 @@ import { loginRateLimiter } from '../middleware/securityMiddleware';
 import { authenticateToken, AuthRequest } from '../middleware/authMiddleware';
 import passwordRecoveryRoutes from './passwordRecovery';
 import { resolveCompanyDisplayName } from '../constants/companyClassification';
+import {
+  checkRoleAllowedForCompanyFeatures,
+  resolveCompanyFeatures,
+} from '../services/companyFeaturesService';
 
 const router = Router();
 router.use(passwordRecoveryRoutes);
@@ -18,6 +22,9 @@ router.get('/session', authenticateToken, async (req: AuthRequest, res: Response
   let commercialStatus: string = 'ACTIVE';
   let commercialStatusReason: string | null = null;
   let governanceWarning: string | null = null;
+  let planPreset: string = 'FULL';
+  let companyFeatures = resolveCompanyFeatures(null, 'FULL').features;
+  let soloMode = false;
   if (companyId) {
     const company = await prisma.company.findUnique({
       where: { id: companyId },
@@ -29,6 +36,8 @@ router.get('/session', authenticateToken, async (req: AuthRequest, res: Response
         commercialStatus: true,
         commercialStatusReason: true,
         suspensionReason: true,
+        planPreset: true,
+        featureFlags: true,
       },
     });
     if (company) {
@@ -48,6 +57,22 @@ router.get('/session', authenticateToken, async (req: AuthRequest, res: Response
           commercialStatus: 'SUSPENDED',
         });
       }
+      const resolvedFeatures = resolveCompanyFeatures(company.featureFlags, company.planPreset);
+      planPreset = resolvedFeatures.planPreset;
+      companyFeatures = resolvedFeatures.features;
+      soloMode = resolvedFeatures.soloMode;
+
+      if (req.user?.role !== 'SUPER_ADMIN' && !req.user?.isTemporarySupportSession) {
+        const roleCheck = checkRoleAllowedForCompanyFeatures(req.user?.role, companyFeatures);
+        if (!roleCheck.allowed) {
+          return res.status(403).json({
+            code: 'FEATURE_DISABLED',
+            feature: roleCheck.feature,
+            error: roleCheck.message || 'Perfil desabilitado no plano atual da empresa.',
+          });
+        }
+      }
+
       companyTradeName = company.tradeName || null;
       companyName = resolveCompanyDisplayName(company, company.name);
       commercialStatus = company.commercialStatus || company.status || 'ACTIVE';
@@ -69,6 +94,9 @@ router.get('/session', authenticateToken, async (req: AuthRequest, res: Response
     commercialStatus,
     commercialStatusReason,
     governanceWarning,
+    planPreset,
+    companyFeatures,
+    soloMode,
     isTemporarySupportSession: Boolean(req.user?.isTemporarySupportSession),
   });
 });
@@ -129,6 +157,20 @@ router.post('/login', loginRateLimiter, async (req: Request, res: Response) => {
         res.status(401).json({ error: 'Company account is inactive' });
         return;
       }
+
+      const resolvedOnLogin = resolveCompanyFeatures(
+        (user.company as any).featureFlags,
+        (user.company as any).planPreset
+      );
+      const roleCheck = checkRoleAllowedForCompanyFeatures(user.role, resolvedOnLogin.features);
+      if (!roleCheck.allowed) {
+        res.status(403).json({
+          code: 'FEATURE_DISABLED',
+          feature: roleCheck.feature,
+          error: roleCheck.message || 'Perfil desabilitado no plano atual da empresa.',
+        });
+        return;
+      }
     }
 
     const passwordMatch = await bcrypt.compare(password, user.password);
@@ -179,12 +221,19 @@ router.post('/login', loginRateLimiter, async (req: Request, res: Response) => {
       { expiresIn: '30d' }
     );
 
+    const resolvedCompanyPlan = user.company
+      ? resolveCompanyFeatures((user.company as any).featureFlags, (user.company as any).planPreset)
+      : resolveCompanyFeatures(null, 'FULL');
+
     res.json({
       token,
       disconnectedPreviousDevice,
       sessionNotice: disconnectedPreviousDevice
         ? 'Este login estava conectado em outro aparelho e foi desconectado automaticamente do aparelho anterior.'
         : null,
+      planPreset: resolvedCompanyPlan.planPreset,
+      companyFeatures: resolvedCompanyPlan.features,
+      soloMode: resolvedCompanyPlan.soloMode,
       user: {
         id: user.id,
         name: user.name,
@@ -204,6 +253,9 @@ router.post('/login', loginRateLimiter, async (req: Request, res: Response) => {
             ? (user.company.commercialStatusReason ||
                 'Aviso financeiro Lumora: regularize pendências para evitar suspensão do acesso.')
             : null,
+        planPreset: resolvedCompanyPlan.planPreset,
+        companyFeatures: resolvedCompanyPlan.features,
+        soloMode: resolvedCompanyPlan.soloMode,
         photographerCode: user.photographerCode,
         sessionId,
       }

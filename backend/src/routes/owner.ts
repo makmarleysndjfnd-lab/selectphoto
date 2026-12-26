@@ -16,6 +16,13 @@ import {
   purgeTestDemoCompany,
   purgeTestDemoCompaniesBatch,
 } from '../services/companyPurgeService';
+import {
+  CompanyFeaturesValidationError,
+  getCompanyFeatureCatalogPayload,
+  invalidateCompanyFeaturesCache,
+  normalizeAndValidateCompanyFeatures,
+  resolveCompanyFeatures,
+} from '../services/companyFeaturesService';
 
 const router = Router();
 
@@ -191,6 +198,20 @@ router.get('/profile', authenticateToken, async (req: AuthRequest, res: Response
   }
 });
 
+// ── 2B. Catálogo de Módulos Personalizáveis por Empresa ──────────────────────
+
+router.get('/feature-catalog', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    if (req.user?.role !== 'SUPER_ADMIN') {
+      return res.status(403).json({ error: 'Acesso restrito à Central do Proprietário.' });
+    }
+    return res.json(getCompanyFeatureCatalogPayload());
+  } catch (error) {
+    console.error('Erro ao carregar catálogo de módulos:', error);
+    return res.status(500).json({ error: 'Erro interno ao carregar catálogo de módulos.' });
+  }
+});
+
 // ── 3. Empresas e Gestão Contratual ──────────────────────────────────────────
 
 // Listar empresas com metadados contratuais e taxas vigentes
@@ -289,6 +310,7 @@ router.get(
           Boolean(activeGemini);
         const feeBps = typeof c.platformFeeBps === 'number' ? c.platformFeeBps : 250;
         const commStatus = c.commercialStatus || c.status || 'ACTIVE';
+        const resolvedFeatures = resolveCompanyFeatures(c.featureFlags, c.planPreset);
 
         return {
           id: c.id,
@@ -303,6 +325,12 @@ router.get(
           platformFeePercent: Number((feeBps / 100).toFixed(2)),
           classification: (c as any).classification || 'OPERATIONAL',
           isTestExample: (c as any).classification === 'TEST_DEMO' || isConfirmedTestCompany(c.id),
+          planPreset: resolvedFeatures.planPreset,
+          featureFlags: resolvedFeatures.features,
+          companyFeatures: resolvedFeatures.features,
+          soloMode: resolvedFeatures.soloMode,
+          enabledFeaturesCount: resolvedFeatures.enabledCount,
+          totalFeaturesCount: resolvedFeatures.totalCount,
           isActive: c.isActive,
           adminContactName: c.adminContactName,
           adminContactEmail: c.adminContactEmail,
@@ -498,6 +526,17 @@ router.get(
         status: company.status,
         classification: (company as any).classification || 'OPERATIONAL',
         isTestExample: (company as any).classification === 'TEST_DEMO' || isConfirmedTestCompany(company.id),
+        ...(() => {
+          const rf = resolveCompanyFeatures(company.featureFlags, company.planPreset);
+          return {
+            planPreset: rf.planPreset,
+            featureFlags: rf.features,
+            companyFeatures: rf.features,
+            soloMode: rf.soloMode,
+            enabledFeaturesCount: rf.enabledCount,
+            totalFeaturesCount: rf.totalCount,
+          };
+        })(),
         isActive: company.isActive,
         adminContactName: company.adminContactName,
         adminContactEmail: company.adminContactEmail,
@@ -567,6 +606,8 @@ router.post(
         contractNotes,
         planLimit,
         classification,
+        planPreset,
+        featureFlags,
         initialRatePercentage,
         initialRateReason,
         initialRateEffectiveFrom,
@@ -574,6 +615,19 @@ router.post(
 
       if (!name || typeof name !== 'string' || name.trim().length === 0) {
         return res.status(400).json({ error: 'Nome da empresa é obrigatório.' });
+      }
+
+      const hasExplicitFeatures = planPreset !== undefined || featureFlags !== undefined;
+      let normalizedFeatures = resolveCompanyFeatures(null, 'FULL');
+      if (hasExplicitFeatures) {
+        try {
+          normalizedFeatures = normalizeAndValidateCompanyFeatures(featureFlags, planPreset);
+        } catch (err) {
+          if (err instanceof CompanyFeaturesValidationError) {
+            return res.status(err.status).json({ error: err.message, code: err.code });
+          }
+          throw err;
+        }
       }
 
       const prisma = getPrisma();
@@ -604,11 +658,16 @@ router.post(
           planLimit: typeof planLimit === 'number' && planLimit > 0 ? planLimit : 500,
           platformFeeBps: initialRatePercentage !== undefined && initialRatePercentage !== null ? Math.round(Number(initialRatePercentage) * 100) : 250,
           classification: normalizedClassification,
+          planPreset: normalizedFeatures.planPreset,
+          featureFlags: hasExplicitFeatures
+            ? (normalizedFeatures.features as unknown as Prisma.InputJsonValue)
+            : Prisma.JsonNull,
           status: 'ACTIVE',
           commercialStatus: 'ACTIVE',
           isActive: true,
         },
       });
+      invalidateCompanyFeaturesCache(company.id);
 
       // Se informada taxa inicial contratada
       if (initialRatePercentage !== undefined && initialRatePercentage !== null) {
@@ -637,12 +696,28 @@ router.post(
         action: 'COMPANY_CREATED',
         authorUserId: req.user!.id,
         authorName: req.user!.name || 'Proprietário',
-        details: { name: company.name, cnpj: company.cnpj, initialRate: initialRatePercentage },
+        details: {
+          name: company.name,
+          cnpj: company.cnpj,
+          initialRate: initialRatePercentage,
+          planPreset: normalizedFeatures.planPreset,
+          soloMode: normalizedFeatures.soloMode,
+          enabledFeaturesCount: normalizedFeatures.enabledCount,
+          totalFeaturesCount: normalizedFeatures.totalCount,
+        },
         reason: 'Cadastro inicial de empresa na Central do Proprietário',
         req,
       });
 
-      res.status(201).json(company);
+      res.status(201).json({
+        ...company,
+        planPreset: normalizedFeatures.planPreset,
+        featureFlags: normalizedFeatures.features,
+        companyFeatures: normalizedFeatures.features,
+        soloMode: normalizedFeatures.soloMode,
+        enabledFeaturesCount: normalizedFeatures.enabledCount,
+        totalFeaturesCount: normalizedFeatures.totalCount,
+      });
     } catch (error) {
       console.error('Erro ao cadastrar empresa:', error);
       res.status(500).json({ error: 'Erro interno ao cadastrar empresa.' });
@@ -673,12 +748,27 @@ router.put(
         platformFeePercent,
         commercialStatus,
         commercialStatusReason,
+        planPreset,
+        featureFlags,
       } = req.body;
 
       const prisma = getPrisma();
       const existing = await prisma.company.findUnique({ where: { id: id as string } });
       if (!existing) {
         return res.status(404).json({ error: 'Empresa não encontrada.' });
+      }
+
+      const hasFeatureUpdate = planPreset !== undefined || featureFlags !== undefined;
+      let nextResolvedFeatures = resolveCompanyFeatures(existing.featureFlags, existing.planPreset);
+      if (hasFeatureUpdate) {
+        try {
+          nextResolvedFeatures = normalizeAndValidateCompanyFeatures(featureFlags, planPreset);
+        } catch (err) {
+          if (err instanceof CompanyFeaturesValidationError) {
+            return res.status(err.status).json({ error: err.message, code: err.code });
+          }
+          throw err;
+        }
       }
 
       const cleanCnpj = cnpj ? cnpj.replace(/\D/g, '') : null;
@@ -741,6 +831,12 @@ router.put(
           commercialStatusReason: nextCommReason,
           status: nextStatus,
           isActive: nextIsActive,
+          ...(hasFeatureUpdate
+            ? {
+                planPreset: nextResolvedFeatures.planPreset,
+                featureFlags: nextResolvedFeatures.features as unknown as Prisma.InputJsonValue,
+              }
+            : {}),
           ...(nextCommStatus === 'SUSPENDED'
             ? {
                 suspensionReason: nextCommReason || 'Suspensão comercial',
@@ -776,17 +872,60 @@ router.put(
         });
       }
 
+      if (hasFeatureUpdate) {
+        invalidateCompanyFeaturesCache(updated.id);
+      }
+
+      let impactedActiveUsersCount = 0;
+      if (hasFeatureUpdate) {
+        if (!nextResolvedFeatures.features.funcionariosEquipes) {
+          impactedActiveUsersCount = await prisma.user.count({
+            where: {
+              companyId: updated.id,
+              active: true,
+              role: { notIn: ['ADMIN', 'COMPANY_ADMIN', 'SUPER_ADMIN'] },
+            },
+          });
+        } else if (!nextResolvedFeatures.features.moduloFotografo) {
+          impactedActiveUsersCount = await prisma.user.count({
+            where: {
+              companyId: updated.id,
+              active: true,
+              role: 'PHOTOGRAPHER',
+            },
+          });
+        }
+      }
+
       await logContractAudit({
         companyId: updated.id,
-        action: 'COMPANY_UPDATED',
+        action: hasFeatureUpdate ? 'COMPANY_FEATURES_UPDATED' : 'COMPANY_UPDATED',
         authorUserId: req.user!.id,
         authorName: req.user!.name || 'Proprietário',
-        details: { previous: existing, updated },
-        reason: 'Atualização cadastral e contratual da empresa',
+        details: {
+          previous: existing,
+          updated,
+          planPreset: nextResolvedFeatures.planPreset,
+          soloMode: nextResolvedFeatures.soloMode,
+          enabledFeaturesCount: nextResolvedFeatures.enabledCount,
+          impactedActiveUsersCount,
+        },
+        reason: hasFeatureUpdate
+          ? 'Atualização cadastral e de módulos personalizáveis da empresa'
+          : 'Atualização cadastral e contratual da empresa',
         req,
       });
 
-      res.json(updated);
+      res.json({
+        ...updated,
+        planPreset: nextResolvedFeatures.planPreset,
+        featureFlags: nextResolvedFeatures.features,
+        companyFeatures: nextResolvedFeatures.features,
+        soloMode: nextResolvedFeatures.soloMode,
+        enabledFeaturesCount: nextResolvedFeatures.enabledCount,
+        totalFeaturesCount: nextResolvedFeatures.totalCount,
+        impactedActiveUsersCount,
+      });
     } catch (error) {
       console.error('Erro ao atualizar empresa:', error);
       res.status(500).json({ error: 'Erro interno ao atualizar empresa.' });

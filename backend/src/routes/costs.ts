@@ -1,9 +1,11 @@
 import express, { Response } from 'express';
 import { prisma } from '../services/prisma';
 import { authenticateToken, AuthRequest } from '../middleware/authMiddleware';
+import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
 import { sendPushNotification } from '../utils/firebaseConfig';
 
 const router = express.Router();
+router.use(authenticateToken, requireCompanyFeature('custosViagem'));
 
 
 // Submit a new cost (via Mobile App)

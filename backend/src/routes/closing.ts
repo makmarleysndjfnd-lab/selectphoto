@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../services/prisma';
 import { authenticateToken, AuthRequest, requireAdminOrSupervisor } from '../middleware/authMiddleware';
+import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
 import {
     resolveNewSaleCommission,
     resolveHistoricalSaleCommissionRate,
@@ -239,7 +240,7 @@ function calculateCityClosingStats(
 }
 
 // Prévia de estatísticas para fechamento de cidade única pelo Vendedor
-router.get('/city/preview', authenticateToken, async (req: AuthRequest, res: any) => {
+router.get('/city/preview', authenticateToken, requireCompanyFeature('fechamentoDiario'), async (req: AuthRequest, res: any) => {
   try {
     const { city } = req.query as { city?: string };
     const sellerId = req.user?.id;
@@ -277,7 +278,7 @@ router.get('/city/preview', authenticateToken, async (req: AuthRequest, res: any
 });
 
 // Prévia de fechamento para todas as cidades abertas do Vendedor
-router.get('/cities/preview', authenticateToken, async (req: AuthRequest, res: any) => {
+router.get('/cities/preview', authenticateToken, requireCompanyFeature('fechamentoDiario'), async (req: AuthRequest, res: any) => {
   try {
     const sellerId = req.user?.id;
     const companyId = req.user?.companyId;
@@ -325,7 +326,7 @@ router.get('/cities/preview', authenticateToken, async (req: AuthRequest, res: a
 });
 
 // Fechamento de Múltiplas Cidades em Transação Única
-router.post('/cities', authenticateToken, async (req: AuthRequest, res: any) => {
+router.post('/cities', authenticateToken, requireCompanyFeature('fechamentoDiario'), async (req: AuthRequest, res: any) => {
   try {
     const { cities, event } = req.body;
     const sellerId = req.user?.id;
@@ -448,7 +449,7 @@ router.post('/cities', authenticateToken, async (req: AuthRequest, res: any) => 
 });
 
 // Fechamento Real de Cidade Única pelo Vendedor (Mantido para compatibilidade retroativa)
-router.post('/city', authenticateToken, async (req: AuthRequest, res: any) => {
+router.post('/city', authenticateToken, requireCompanyFeature('fechamentoDiario'), async (req: AuthRequest, res: any) => {
   try {
     const { city, event } = req.body;
     const sellerId = req.user?.id;
@@ -693,7 +694,7 @@ router.patch('/company-pix', authenticateToken, requireAdminOrSupervisor, update
 router.put('/company-pix', authenticateToken, requireAdminOrSupervisor, updateCompanyPixHandler);
 
 // Daily Closing Info for a Seller on a specific Date
-router.get('/daily/:sellerId', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.get('/daily/:sellerId', authenticateToken, requireCompanyFeature('fechamentoDiario'), async (req: AuthRequest, res: Response) => {
     try {
         const sellerId = req.params.sellerId as string;
         const userCompanyId = req.user?.companyId;
@@ -1043,7 +1044,7 @@ router.get('/daily/:sellerId', authenticateToken, async (req: AuthRequest, res: 
 });
 
 // Submit Daily Closing
-router.post('/daily', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/daily', authenticateToken, requireCompanyFeature('fechamentoDiario'), async (req: AuthRequest, res: Response) => {
     try {
         const { sellerId, date, idempotencyKey: bodyIdempotencyKey } = req.body;
         const rawIdempotencyKey = bodyIdempotencyKey || req.headers['x-idempotency-key'];
@@ -1193,7 +1194,7 @@ router.post('/daily', authenticateToken, async (req: AuthRequest, res: Response)
 });
 
 // Pay/Clear repasse (Admin or Supervisor) com suporte a repasse parcial -> CLOSING_SHORTFALL e abatimento de vales
-router.post('/pay-repasse', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.post('/pay-repasse', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('fechamentoDiario'), async (req: AuthRequest, res: Response) => {
     try {
         const {
             sellerId,
@@ -1492,7 +1493,7 @@ router.post('/pay-repasse', authenticateToken, requireAdminOrSupervisor, async (
 });
 
 // Photographer Closing
-router.get('/photographer/:photographerId', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.get('/photographer/:photographerId', authenticateToken, requireCompanyFeature('fechamentoDiario'), async (req: AuthRequest, res: Response) => {
     try {
         const photographerId = req.params.photographerId as string;
         const userCompanyId = req.user?.companyId;
@@ -1570,7 +1571,7 @@ router.get('/photographer/:photographerId', authenticateToken, async (req: AuthR
 });
 
 // Custom Metrics Overview (by Date Range, Sellers, and City)
-router.get('/custom', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.get('/custom', authenticateToken, requireCompanyFeature('fechamentoDiario'), async (req: AuthRequest, res: Response) => {
     try {
         const sellerIdsStr = req.query.sellerIds as string;
         const startDateParam = req.query.startDate as string;
@@ -1662,7 +1663,7 @@ router.get('/custom', authenticateToken, async (req: AuthRequest, res: Response)
 });
 
 // City Closing Summary
-router.get('/city/:city', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.get('/city/:city', authenticateToken, requireCompanyFeature('fechamentoDiario'), async (req: AuthRequest, res: Response) => {
     try {
         const { city } = req.params;
         const sellerIdsStr = req.query.sellerIds as string;

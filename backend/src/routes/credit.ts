@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { randomUUID } from 'crypto';
 import { prisma, Prisma } from '../services/prisma';
 import { authenticateToken, AuthRequest, requireAdminOrSupervisor } from '../middleware/authMiddleware';
+import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
 import { webhookRateLimiter } from '../middleware/securityMiddleware';
 import { getBrtDateString, toBrtEndOfDay } from '../utils/brtDate';
 import { calculateCreditSchedule, validateCpf } from '../services/creditService';
@@ -76,7 +77,7 @@ function isStrictCreditAdmin(req: AuthRequest): boolean {
  * Visão consolidada para o Painel Administrativo de Crediário e Cobranças
  * Restrito: Vendedor só enxerga métricas de sua própria carteira
  */
-router.get('/overview', authenticateToken, requireCreditAccess, async (req: AuthRequest, res: Response) => {
+router.get('/overview', authenticateToken, requireCreditAccess, requireCompanyFeature('crediario'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     if (!companyId && req.user?.role !== 'SUPER_ADMIN') {
@@ -205,7 +206,7 @@ router.get('/overview', authenticateToken, requireCreditAccess, async (req: Auth
  * Lista resumo de todos os vendedores que possuem contratos de crediário (para os Cards do Admin)
  * Inclui vendedores inativos que possuem carteira histórica
  */
-router.get('/sellers-summary', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.get('/sellers-summary', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('crediario'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     if (!companyId && req.user?.role !== 'SUPER_ADMIN') {
@@ -460,7 +461,7 @@ router.get('/sellers-summary', authenticateToken, requireAdminOrSupervisor, asyn
  * GET /api/credit/agreements
  * Listagem de contratos com filtros e restrição estrita por carteira
  */
-router.get('/agreements', authenticateToken, requireCreditAccess, async (req: AuthRequest, res: Response) => {
+router.get('/agreements', authenticateToken, requireCreditAccess, requireCompanyFeature('crediario'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     if (!companyId && req.user?.role !== 'SUPER_ADMIN') {
@@ -768,7 +769,7 @@ router.get('/agreements', authenticateToken, requireCreditAccess, async (req: Au
  * GET /api/credit/agreements/:id
  * Detalhes de um contrato específico (com autorização estrita por perfil)
  */
-router.get('/agreements/:id', authenticateToken, requireCreditAccess, async (req: AuthRequest, res: Response) => {
+router.get('/agreements/:id', authenticateToken, requireCreditAccess, requireCompanyFeature('crediario'), async (req: AuthRequest, res: Response) => {
   try {
     const id = req.params.id as string;
     const companyId = req.user?.companyId;
@@ -914,7 +915,7 @@ function isConcurrencyConflictError(error: any): boolean {
   );
 }
 
-router.post(['/agreements/:id/payments', '/agreements/:id/pay'], authenticateToken, requireCreditAccess, async (req: AuthRequest, res: Response) => {
+router.post(['/agreements/:id/payments', '/agreements/:id/pay'], authenticateToken, requireCreditAccess, requireCompanyFeature('crediario'), async (req: AuthRequest, res: Response) => {
   const id = req.params.id as string;
   const companyId = req.user?.companyId;
   const rawIdempotencyKey =
@@ -1606,7 +1607,7 @@ router.post(['/agreements/:id/payments', '/agreements/:id/pay'], authenticateTok
  * Baixa em lote de múltiplas parcelas selecionadas (1, N ou todas abertas),
  * com transação atômica, comissão sobre valor pago (Caixa Real) e sincronização Asaas (receiveInCash).
  */
-router.post('/agreements/:id/payments/batch', authenticateToken, requireCreditAccess, async (req: AuthRequest, res: Response) => {
+router.post('/agreements/:id/payments/batch', authenticateToken, requireCreditAccess, requireCompanyFeature('crediario'), async (req: AuthRequest, res: Response) => {
   const agreementId = req.params.id as string;
   const requesterCompanyId = req.user?.companyId;
   const currentUserId = req.user?.id;
@@ -2222,7 +2223,7 @@ router.post('/agreements/:id/payments/batch', authenticateToken, requireCreditAc
  * Edição de vencimento, valor e observação de parcela não paga, recalculando saldo do contrato
  * e sincronizando cobrança aberta no Asaas via PUT /v3/payments/{asaasPaymentId}.
  */
-router.put('/agreements/:agreementId/installments/:installmentId', authenticateToken, requireCreditAccess, async (req: AuthRequest, res: Response) => {
+router.put('/agreements/:agreementId/installments/:installmentId', authenticateToken, requireCreditAccess, requireCompanyFeature('crediario'), async (req: AuthRequest, res: Response) => {
   const agreementId = req.params.agreementId as string;
   const installmentId = req.params.installmentId as string;
   const requesterCompanyId = req.user?.companyId;
@@ -2609,7 +2610,7 @@ router.put('/agreements/:agreementId/installments/:installmentId', authenticateT
  * POST /api/credit/payments/:id/reverse
  * Estornar um recebimento específico com ajuste rastreável de comissão se já tiver sido paga
  */
-router.post('/payments/:id/reverse', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.post('/payments/:id/reverse', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('crediario'), async (req: AuthRequest, res: Response) => {
   try {
     const paymentId = req.params.id as string;
     const companyId = req.user?.companyId;
@@ -2831,7 +2832,7 @@ function buildRenegotiationReplayResponse(reneg: any) {
   };
 }
 
-router.post('/agreements/:id/renegotiate', authenticateToken, requireCreditAccess, async (req: AuthRequest, res: Response) => {
+router.post('/agreements/:id/renegotiate', authenticateToken, requireCreditAccess, requireCompanyFeature('renegociacao'), async (req: AuthRequest, res: Response) => {
   const id = req.params.id as string;
   const companyId = req.user?.companyId;
   const authorId = req.user?.id;
@@ -3589,8 +3590,8 @@ async function handleSellerPortfolio(req: AuthRequest, res: Response) {
   }
 }
 
-router.get('/seller/portfolio', authenticateToken, requireCreditAccess, handleSellerPortfolio);
-router.get('/seller/my-portfolio', authenticateToken, requireCreditAccess, handleSellerPortfolio);
+router.get('/seller/portfolio', authenticateToken, requireCreditAccess, requireCompanyFeature('crediario'), handleSellerPortfolio);
+router.get('/seller/my-portfolio', authenticateToken, requireCreditAccess, requireCompanyFeature('crediario'), handleSellerPortfolio);
 
 /**
  * POST /api/credit/commissions/pay
@@ -3755,13 +3756,13 @@ async function handlePayCreditCommissions(req: AuthRequest, res: Response): Prom
   }
 }
 
-router.post('/commissions/pay', authenticateToken, requireAdminOrSupervisor, handlePayCreditCommissions);
+router.post('/commissions/pay', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('comissoes'), handlePayCreditCommissions);
 
 /**
  * POST /api/credit/commissions/:id/pay
  * Rota compatível com chamada unitária do mobile (sem re-dispatch recursivo)
  */
-router.post('/commissions/:id/pay', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.post('/commissions/:id/pay', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('comissoes'), async (req: AuthRequest, res: Response) => {
   const companyId = req.user?.companyId;
   if (!companyId && req.user?.role !== 'SUPER_ADMIN') {
     res.status(403).json({ error: 'Empresa não identificada' });
@@ -3795,7 +3796,7 @@ router.post('/commissions/:id/pay', authenticateToken, requireAdminOrSupervisor,
  * GET /api/credit/closing-config
  * Retorna a configuração de datas do fechamento (Data de Início, Data de Término e Data de Pagamento ao Vendedor)
  */
-router.get('/closing-config', authenticateToken, requireCreditAccess, async (req: AuthRequest, res: Response) => {
+router.get('/closing-config', authenticateToken, requireCreditAccess, requireCompanyFeature('comissoes'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     if (!companyId) {
@@ -3820,7 +3821,7 @@ router.get('/closing-config', authenticateToken, requireCreditAccess, async (req
  * PUT /api/credit/closing-config
  * Atualiza a configuração de datas de início, término da contabilização do fechamento e data de pagamento ao vendedor (Admin)
  */
-router.put('/closing-config', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.put('/closing-config', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('comissoes'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     if (!companyId) {
@@ -3892,7 +3893,7 @@ router.put('/closing-config', authenticateToken, requireAdminOrSupervisor, async
  * Lista fechamentos mensais por competência e vendedor
  * Admin vê de todos os vendedores; Vendedor comum só vê os próprios
  */
-router.get('/monthly-closings', authenticateToken, requireCreditAccess, async (req: AuthRequest, res: Response) => {
+router.get('/monthly-closings', authenticateToken, requireCreditAccess, requireCompanyFeature('comissoes'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     if (!companyId && req.user?.role !== 'SUPER_ADMIN') {
@@ -3977,7 +3978,7 @@ router.get('/monthly-closings', authenticateToken, requireCreditAccess, async (r
  * GET /api/credit/monthly-closings/:id
  * Detalhes de um fechamento mensal com suas comissões, ajustes e pagamentos
  */
-router.get('/monthly-closings/:id', authenticateToken, requireCreditAccess, async (req: AuthRequest, res: Response) => {
+router.get('/monthly-closings/:id', authenticateToken, requireCreditAccess, requireCompanyFeature('comissoes'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     const closingId = req.params.id as string;
@@ -4082,7 +4083,7 @@ router.get('/monthly-closings/:id', authenticateToken, requireCreditAccess, asyn
  * Executa ou recupera a apuração formal de competência encerrada para um vendedor
  * Exclusivo Admin / Supervisor
  */
-router.post('/monthly-closings/process', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.post('/monthly-closings/process', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('comissoes'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     if (!companyId) {
@@ -4142,7 +4143,7 @@ router.post('/monthly-closings/process', authenticateToken, requireAdminOrSuperv
  * Registra acerto (parcial ou integral) do fechamento mensal de comissão
  * Exclusivo Admin / Supervisor. Suporta chave de idempotência persistente.
  */
-router.post('/monthly-closings/:id/payout', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.post('/monthly-closings/:id/payout', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('comissoes'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     const authorId = req.user?.id;
@@ -4208,7 +4209,7 @@ router.post('/monthly-closings/:id/payout', authenticateToken, requireAdminOrSup
  * 3. Mês Fechado — A Pagar
  * 4. Parcialmente Paga / Paga
  */
-router.get('/seller/four-states', authenticateToken, requireCreditAccess, async (req: AuthRequest, res: Response) => {
+router.get('/seller/four-states', authenticateToken, requireCreditAccess, requireCompanyFeature('crediario'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId || (req.query.companyId as string);
     if (!companyId) {
@@ -4248,7 +4249,7 @@ router.get('/seller/four-states', authenticateToken, requireCreditAccess, async 
  * GET /api/credit/asaas/config
  * Retorna configuração atual do Asaas (modo, webhook token)
  */
-router.get('/asaas/config', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.get('/asaas/config', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('boletosAsaas'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     if (!companyId) {
@@ -4270,7 +4271,7 @@ router.get('/asaas/config', authenticateToken, requireAdminOrSupervisor, async (
  * POST /api/credit/asaas/config
  * Atualiza modo e chaves do Asaas para a empresa
  */
-router.post('/asaas/config', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.post('/asaas/config', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('boletosAsaas'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     if (!companyId) {
@@ -4334,7 +4335,7 @@ router.post('/asaas/config', authenticateToken, requireAdminOrSupervisor, async 
  */
 const activeAsaasEmissions = new Set<string>();
 
-router.post('/agreements/:id/emit-asaas', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.post('/agreements/:id/emit-asaas', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('boletosAsaas'), async (req: AuthRequest, res: Response) => {
   const agreementId = req.params.id as string;
   const companyId = req.user?.companyId;
   if (!companyId) {
@@ -4445,7 +4446,7 @@ router.post('/agreements/:id/emit-asaas', authenticateToken, requireAdminOrSuper
  * GET /api/credit/asaas/duplicate-alerts
  * Alertas de conciliação / pagamento bancário duplicado após baixa manual
  */
-router.get('/asaas/duplicate-alerts', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.get('/asaas/duplicate-alerts', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('boletosAsaas'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     const alerts = await prisma.asaasDuplicatePaymentAlert.findMany({
@@ -4468,7 +4469,7 @@ router.get('/asaas/duplicate-alerts', authenticateToken, requireAdminOrSuperviso
  * POST /api/credit/asaas/duplicate-alerts/:id/resolve
  * Resolução manual pelo Admin: alocar na próxima parcela ou estornar/devolver
  */
-router.post('/asaas/duplicate-alerts/:id/resolve', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.post('/asaas/duplicate-alerts/:id/resolve', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('boletosAsaas'), async (req: AuthRequest, res: Response) => {
   try {
     const id = req.params.id as string;
     const { action, notes } = req.body; // 'ALLOCATE_NEXT' | 'REFUND'
@@ -4786,6 +4787,7 @@ router.patch(
   '/agreements/:id/contact-phone',
   authenticateToken,
   requireAdminOrSupervisor,
+  requireCompanyFeature('crediario'),
   async (req: AuthRequest, res: Response) => {
     try {
       const agreementId = String(req.params.id || '').trim();
@@ -4933,6 +4935,7 @@ router.get(
   '/serasa/agreements',
   authenticateToken,
   requireCreditAccess,
+  requireCompanyFeature('serasa'),
   async (req: AuthRequest, res: Response) => {
     try {
       const adminCtx = await requireOwnCompanyAdminForSerasa(req, res);
@@ -4963,6 +4966,7 @@ router.get(
   '/agreements/:id/serasa',
   authenticateToken,
   requireCreditAccess,
+  requireCompanyFeature('serasa'),
   async (req: AuthRequest, res: Response) => {
     try {
       const adminCtx = await requireOwnCompanyAdminForSerasa(req, res);
@@ -4992,6 +4996,7 @@ router.post(
   '/agreements/:id/serasa/request',
   authenticateToken,
   requireCreditAccess,
+  requireCompanyFeature('serasa'),
   async (req: AuthRequest, res: Response) => {
     try {
       const adminCtx = await requireOwnCompanyAdminForSerasa(req, res);
@@ -5047,6 +5052,7 @@ router.post(
   '/agreements/:id/serasa/:recordId/transition',
   authenticateToken,
   requireCreditAccess,
+  requireCompanyFeature('serasa'),
   async (req: AuthRequest, res: Response) => {
     try {
       const adminCtx = await requireOwnCompanyAdminForSerasa(req, res);
@@ -5109,6 +5115,7 @@ router.post(
   '/agreements/:id/serasa/:recordId/retry-removal',
   authenticateToken,
   requireCreditAccess,
+  requireCompanyFeature('serasa'),
   async (req: AuthRequest, res: Response) => {
     try {
       const adminCtx = await requireOwnCompanyAdminForSerasa(req, res);

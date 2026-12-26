@@ -3,6 +3,7 @@ import { prisma } from '../services/prisma';
 import bcrypt from 'bcrypt';
 import crypto from 'crypto';
 import { authenticateToken, requireAdmin, AuthRequest, VALID_ROLES, ROLE_RANK } from '../middleware/authMiddleware';
+import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
 import { upload, safeUpload, getUploadedFileUrl } from '../middleware/upload';
 import { recordOperationalAuditEvent } from '../services/operationalAuditService';
 import {
@@ -605,7 +606,7 @@ router.get('/', authenticateToken, requireAdmin, async (req: AuthRequest, res: R
 });
 
 // Create user (Admin only)
-router.post('/', authenticateToken, requireAdmin, safeUpload(upload.fields([{ name: 'profilePhoto', maxCount: 1 }, { name: 'criminalRecord', maxCount: 1 }])), async (req: AuthRequest, res: Response) => {
+router.post('/', authenticateToken, requireAdmin, requireCompanyFeature('funcionariosEquipes'), safeUpload(upload.fields([{ name: 'profilePhoto', maxCount: 1 }, { name: 'criminalRecord', maxCount: 1 }])), async (req: AuthRequest, res: Response) => {
   try {
     const { name, password, role, teamId, cpf, rg, phone, emergencyPhone, address, usesOwnCar, carId, photographerCode: providedPhotographerCode, salesType } = req.body;
     const targetCompanyId =
@@ -738,7 +739,7 @@ router.post('/', authenticateToken, requireAdmin, safeUpload(upload.fields([{ na
 });
 
 // Update user (Admin only)
-router.put('/:id', authenticateToken, requireAdmin, safeUpload(upload.fields([{ name: 'profilePhoto', maxCount: 1 }, { name: 'criminalRecord', maxCount: 1 }])), async (req: AuthRequest, res: Response) => {
+router.put('/:id', authenticateToken, requireAdmin, requireCompanyFeature('funcionariosEquipes'), safeUpload(upload.fields([{ name: 'profilePhoto', maxCount: 1 }, { name: 'criminalRecord', maxCount: 1 }])), async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
     const { name, role, teamId, cpf, rg, phone, emergencyPhone, address, usesOwnCar, password, carId, photographerCode, salesType, pixKey } = req.body;
@@ -997,16 +998,16 @@ async function handleSellerPreventiveBlockChange(
   }
 }
 
-router.post('/:id/unblock', authenticateToken, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/:id/unblock', authenticateToken, requireAdmin, requireCompanyFeature('funcionariosEquipes'), async (req: AuthRequest, res: Response) => {
   return handleSellerPreventiveBlockChange(req, res, false);
 });
 
-router.post('/:id/block', authenticateToken, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/:id/block', authenticateToken, requireAdmin, requireCompanyFeature('funcionariosEquipes'), async (req: AuthRequest, res: Response) => {
   return handleSellerPreventiveBlockChange(req, res, true);
 });
 
 // Delete user (Admin only)
-router.delete('/:id', authenticateToken, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.delete('/:id', authenticateToken, requireAdmin, requireCompanyFeature('funcionariosEquipes'), async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
     

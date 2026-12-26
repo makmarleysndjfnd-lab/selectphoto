@@ -2,6 +2,13 @@ import { NextFunction, Response, Router } from 'express';
 import { prisma, Prisma } from '../services/prisma';
 import { v4 as uuidv4 } from 'uuid';
 import { authenticateToken, AuthRequest } from '../middleware/authMiddleware';
+import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
+import {
+  getCompanyFeaturesById,
+  getFeatureLabelPtBr,
+  resolvePaymentMethodFeatureKey,
+  ResolvedCompanyFeatures,
+} from '../services/companyFeaturesService';
 import { publicEndpointLimiter } from '../middleware/securityMiddleware';
 import { toBrtStartOfDay, toBrtEndOfDay } from '../utils/brtDate';
 import { upload, safeUpload, getUploadedFileUrl, removeUploadedFile } from '../middleware/upload';
@@ -39,6 +46,57 @@ const router = Router();
 
 
 const SALE_MANAGER_ROLES = ['COMPANY_ADMIN', 'ADMIN', 'SUPERVISOR', 'SELLER_MANAGER', 'SUPER_ADMIN'];
+
+async function assertSalePaymentFeaturesAllowed(
+  companyId: string,
+  input: {
+    paymentMethod: string;
+    payments?: Array<{ method: string; amount: number }> | null;
+    credit?: { downPaymentMethod?: string | null } | null;
+  }
+): Promise<ResolvedCompanyFeatures> {
+  const resolved = await getCompanyFeaturesById(companyId);
+  const { features } = resolved;
+
+  const throwDisabled = (featureKey: keyof typeof features) => {
+    throw {
+      status: 403,
+      code: 'FEATURE_DISABLED',
+      feature: featureKey,
+      message: `Funcionalidade "${getFeatureLabelPtBr(featureKey)}" desabilitada no plano da empresa.`,
+    };
+  };
+
+  if (input.credit && !features.crediario) {
+    throwDisabled('crediario');
+  }
+
+  const mainKey = resolvePaymentMethodFeatureKey(input.paymentMethod);
+  if (mainKey && !features[mainKey]) {
+    throwDisabled(mainKey);
+  }
+
+  if (input.payments && input.payments.length > 0) {
+    if (input.payments.length > 1 && !features.pagamentoMisto) {
+      throwDisabled('pagamentoMisto');
+    }
+    for (const part of input.payments) {
+      const partKey = resolvePaymentMethodFeatureKey(part.method);
+      if (partKey && !features[partKey]) {
+        throwDisabled(partKey);
+      }
+    }
+  }
+
+  if (input.credit?.downPaymentMethod) {
+    const downKey = resolvePaymentMethodFeatureKey(input.credit.downPaymentMethod);
+    if (downKey && !features[downKey]) {
+      throwDisabled(downKey);
+    }
+  }
+
+  return resolved;
+}
 
 async function emitSaleCreationOperationalAudit(req: AuthRequest, sale: any, rawBody: any) {
   try {
@@ -470,6 +528,8 @@ async function finalizeSaleWithReceipt(params: {
   callerRole?: string;
 }): Promise<{ sale: any; created: boolean }> {
   const input = parseSaleInput(params.body);
+  const resolvedFeatures = await assertSalePaymentFeaturesAllowed(params.companyId, input);
+  const shouldDeductCoverStock = resolvedFeatures.features.estoqueCapas;
 
   return runSerializableTransaction(async (tx) => {
     const sellerUser = await tx.user.findUnique({
@@ -618,7 +678,7 @@ async function finalizeSaleWithReceipt(params: {
         },
       });
 
-      if (!existingSingle.coverDeducted && updatedSale.hasCover) {
+      if (shouldDeductCoverStock && !existingSingle.coverDeducted && updatedSale.hasCover) {
         const deducted = await deductCoverForSellerSale(tx, {
           saleId: updatedSale.id,
           sellerId: params.sellerId,
@@ -742,7 +802,7 @@ async function finalizeSaleWithReceipt(params: {
         },
       });
 
-      if (sale.hasCover) {
+      if (shouldDeductCoverStock && sale.hasCover) {
         const deducted = await deductCoverForSellerSale(tx, {
           saleId: sale.id,
           sellerId: params.sellerId,
@@ -947,6 +1007,8 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: any) => {
     }
 
     const input = parseSaleInput(req.body);
+    const resolvedFeatures = await assertSalePaymentFeaturesAllowed(companyId, input);
+    const shouldDeductCoverStock = resolvedFeatures.features.estoqueCapas;
 
     const result = await runSerializableTransaction(async (tx) => {
       // 1. Confirmar ficha e empresa
@@ -1085,7 +1147,7 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: any) => {
         },
       });
 
-      if (isConfirmedSale && sale.hasCover) {
+      if (shouldDeductCoverStock && isConfirmedSale && sale.hasCover) {
         const deducted = await deductCoverForSellerSale(tx, {
           saleId: sale.id,
           sellerId,
@@ -1251,23 +1313,25 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: any) => {
       await emitSaleCreationOperationalAudit(req, result.sale, req.body);
     }
     let buyerConfirmationInfo: any = null;
-    try {
-      const issued = await issueBuyerConfirmationLink({
-        saleId: result.sale.id,
-        companyId,
-      });
-      buyerConfirmationInfo = {
-        id: issued.confirmation.id,
-        confirmationUrl: issued.confirmationUrl,
-        qrCodePayload: issued.qrCodePayload,
-        status: issued.status,
-        statusProgress: issued.statusProgress,
-        conditionsVersion: issued.conditionsVersion,
-        expiresAt: issued.expiresAt,
-        alreadyResponded: Boolean((issued as any).alreadyResponded),
-      };
-    } catch (confErr) {
-      console.warn('[SALES] Falha não-bloqueante ao emitir link de confirmação do comprador:', confErr);
+    if (resolvedFeatures.features.conferenciaQrVenda) {
+      try {
+        const issued = await issueBuyerConfirmationLink({
+          saleId: result.sale.id,
+          companyId,
+        });
+        buyerConfirmationInfo = {
+          id: issued.confirmation.id,
+          confirmationUrl: issued.confirmationUrl,
+          qrCodePayload: issued.qrCodePayload,
+          status: issued.status,
+          statusProgress: issued.statusProgress,
+          conditionsVersion: issued.conditionsVersion,
+          expiresAt: issued.expiresAt,
+          alreadyResponded: Boolean((issued as any).alreadyResponded),
+        };
+      } catch (confErr) {
+        console.warn('[SALES] Falha não-bloqueante ao emitir link de confirmação do comprador:', confErr);
+      }
     }
     res.status(result.created ? 201 : 200).json({
       ...result.sale,
@@ -1278,6 +1342,7 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: any) => {
       return res.status(error.status).json({
         error: error.message,
         ...(error.code ? { code: error.code } : {}),
+        ...(error.feature ? { feature: error.feature } : {}),
       });
     }
     console.error('[SALES] Erro ao registrar venda:', {
@@ -1360,23 +1425,26 @@ router.post(
         await emitSaleCreationOperationalAudit(req, result.sale, req.body);
       }
       let buyerConfirmationInfo: any = null;
-      try {
-        const issued = await issueBuyerConfirmationLink({
-          saleId: result.sale.id,
-          companyId,
-        });
-        buyerConfirmationInfo = {
-          id: issued.confirmation.id,
-          confirmationUrl: issued.confirmationUrl,
-          qrCodePayload: issued.qrCodePayload,
-          status: issued.status,
-          statusProgress: issued.statusProgress,
-          conditionsVersion: issued.conditionsVersion,
-          expiresAt: issued.expiresAt,
-          alreadyResponded: Boolean((issued as any).alreadyResponded),
-        };
-      } catch (confErr) {
-        console.warn('[SALES] Falha não-bloqueante ao emitir link de confirmação do comprador:', confErr);
+      const withReceiptFeatures = await getCompanyFeaturesById(companyId);
+      if (withReceiptFeatures.features.conferenciaQrVenda) {
+        try {
+          const issued = await issueBuyerConfirmationLink({
+            saleId: result.sale.id,
+            companyId,
+          });
+          buyerConfirmationInfo = {
+            id: issued.confirmation.id,
+            confirmationUrl: issued.confirmationUrl,
+            qrCodePayload: issued.qrCodePayload,
+            status: issued.status,
+            statusProgress: issued.statusProgress,
+            conditionsVersion: issued.conditionsVersion,
+            expiresAt: issued.expiresAt,
+            alreadyResponded: Boolean((issued as any).alreadyResponded),
+          };
+        } catch (confErr) {
+          console.warn('[SALES] Falha não-bloqueante ao emitir link de confirmação do comprador:', confErr);
+        }
       }
       return res.status(result.created ? 201 : 200).json({
         ...result.sale,
@@ -1389,6 +1457,7 @@ router.post(
         return res.status(error.status).json({
           error: error.message,
           ...(error.code ? { code: error.code } : {}),
+          ...(error.feature ? { feature: error.feature } : {}),
         });
       }
       console.error('[SALES] Falha ao concluir venda com comprovante:', {
@@ -1717,7 +1786,14 @@ router.post('/:id/receipt', authenticateToken, validateSaleReceiptAccess, safeUp
             : {}),
         },
       });
-      if (!sale.coverDeducted && updated.hasCover) {
+      const receiptCompanyFeatures = sale.companyId
+        ? await getCompanyFeaturesById(sale.companyId)
+        : null;
+      if (
+        (!receiptCompanyFeatures || receiptCompanyFeatures.features.estoqueCapas) &&
+        !sale.coverDeducted &&
+        updated.hasCover
+      ) {
         const deducted = await deductCoverForSellerSale(tx, {
           saleId: updated.id,
           sellerId: sale.sellerId,
@@ -1780,7 +1856,7 @@ function buildSaoPauloAppointmentDate(dateInput: string, timeInput?: string | nu
 }
 
 // Register a Non-Sale
-router.post('/non-sale', authenticateToken, async (req: AuthRequest, res: any) => {
+router.post('/non-sale', authenticateToken, requireCompanyFeature('naoVenda'), async (req: AuthRequest, res: any) => {
   try {
     const { clientId, reason, signatureBase64, signatureUrl } = req.body;
     const sellerId = req.user?.id;
@@ -2161,7 +2237,7 @@ router.get('/history', authenticateToken, async (req: AuthRequest, res: any) => 
 });
 
 // Register an Appointment
-router.post('/appointments', authenticateToken, async (req: AuthRequest, res: any) => {
+router.post('/appointments', authenticateToken, requireCompanyFeature('agendaLembretes'), async (req: AuthRequest, res: any) => {
   try {
     const { clientId, date, time, observation } = req.body;
     const responsibleId = req.user?.id;
@@ -2304,7 +2380,7 @@ router.post('/public/confirm/:token', publicEndpointLimiter, async (req, res: an
 });
 
 // Listagem e revisão de conferências para o Admin da própria empresa (com agrupamento por vendedor ou lote)
-router.get('/buyer-confirmations/review', authenticateToken, async (req: AuthRequest, res: any) => {
+router.get('/buyer-confirmations/review', authenticateToken, requireCompanyFeature('conferenciaQrVenda'), async (req: AuthRequest, res: any) => {
   const companyId = req.user?.companyId;
   if (!companyId) return res.status(403).json({ error: 'Empresa não identificada' });
 
@@ -2576,7 +2652,7 @@ router.get('/buyer-confirmations/review', authenticateToken, async (req: AuthReq
 
 // Consulta do status da conferência de uma venda específica
 // (Vendedor vê apenas progressão: "Aguardando cliente", "Resposta recebida"; Admin vê tudo)
-router.get('/:id/buyer-confirmation', authenticateToken, async (req: AuthRequest, res: any) => {
+router.get('/:id/buyer-confirmation', authenticateToken, requireCompanyFeature('conferenciaQrVenda'), async (req: AuthRequest, res: any) => {
   const companyId = req.user?.companyId;
   if (!companyId) return res.status(403).json({ error: 'Empresa não identificada' });
 
@@ -2665,7 +2741,7 @@ router.get('/:id/buyer-confirmation', authenticateToken, async (req: AuthRequest
 });
 
 // Vendedor ou Admin gera/reabre QR Code de conferência para venda ainda não respondida pelo cliente
-router.post('/:id/buyer-confirmation/reissue', authenticateToken, async (req: AuthRequest, res: any) => {
+router.post('/:id/buyer-confirmation/reissue', authenticateToken, requireCompanyFeature('conferenciaQrVenda'), async (req: AuthRequest, res: any) => {
   const companyId = req.user?.companyId;
   if (!companyId) return res.status(403).json({ error: 'Empresa não identificada' });
 
@@ -2722,7 +2798,7 @@ router.post('/:id/buyer-confirmation/reissue', authenticateToken, async (req: Au
 });
 
 // Vendedor pula a apresentação do QR code no momento da venda (cliente recusou / sem sinal)
-router.post('/:id/buyer-confirmation/skip', authenticateToken, async (req: AuthRequest, res: any) => {
+router.post('/:id/buyer-confirmation/skip', authenticateToken, requireCompanyFeature('conferenciaQrVenda'), async (req: AuthRequest, res: any) => {
   const companyId = req.user?.companyId;
   if (!companyId) return res.status(403).json({ error: 'Empresa não identificada' });
 
@@ -2762,7 +2838,7 @@ router.post('/:id/buyer-confirmation/skip', authenticateToken, async (req: AuthR
 });
 
 // Conclusão e justificativa da revisão pelo Admin da própria empresa
-router.post('/:id/buyer-confirmation/resolve', authenticateToken, async (req: AuthRequest, res: any) => {
+router.post('/:id/buyer-confirmation/resolve', authenticateToken, requireCompanyFeature('conferenciaQrVenda'), async (req: AuthRequest, res: any) => {
   const companyId = req.user?.companyId;
   if (!companyId) return res.status(403).json({ error: 'Empresa não identificada' });
 
@@ -2891,7 +2967,7 @@ router.get('/:id/adjustments', authenticateToken, async (req: AuthRequest, res: 
 });
 
 // POST /api/sales/:id/refund-or-cancel — Cancelamento Total, Estorno ou Desconto com Devolução (Exclusivo Admin)
-router.post('/:id/refund-or-cancel', authenticateToken, async (req: AuthRequest, res: any) => {
+router.post('/:id/refund-or-cancel', authenticateToken, requireCompanyFeature('estornoVendas'), async (req: AuthRequest, res: any) => {
   try {
     const roleUpper = String(req.user?.role || '').toUpperCase();
     if (!ADMIN_REFUND_ROLES.has(roleUpper)) {

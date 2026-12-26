@@ -1,8 +1,10 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../services/prisma';
 import { authenticateToken, requireAdmin, AuthRequest } from '../middleware/authMiddleware';
+import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
 
 const router = Router();
+router.use(authenticateToken, requireCompanyFeature('funcionariosEquipes'));
 
 
 // Get all teams

@@ -1,9 +1,11 @@
 import express from 'express';
 import { prisma } from '../services/prisma';
 import { authenticateToken, AuthRequest, requireAdminOrSupervisor } from '../middleware/authMiddleware';
+import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
 import { upload, safeUpload, getUploadedFileUrl } from '../middleware/upload';
 
 const router = express.Router();
+router.use(authenticateToken, requireCompanyFeature('frotaVeiculos'));
 
 
 // Get all cars with their current user and latest checklist
@@ -171,7 +173,7 @@ router.delete('/:id', authenticateToken, requireAdminOrSupervisor, async (req: A
 });
 
 // Submit a checklist (Driver/Seller or Admin)
-router.post('/checklist', authenticateToken, safeUpload(upload.fields([
+router.post('/checklist', authenticateToken, requireCompanyFeature('checklistFrota'), safeUpload(upload.fields([
   { name: 'frontPhoto', maxCount: 1 },
   { name: 'backPhoto', maxCount: 1 },
   { name: 'leftPhoto', maxCount: 1 },

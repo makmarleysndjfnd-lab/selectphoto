@@ -3,6 +3,7 @@ import { prisma } from '../services/prisma';
 import { GoogleGenAI } from '@google/genai';
 import path from 'path';
 import { authenticateToken, AuthRequest, requireAdminOrSupervisor } from '../middleware/authMiddleware';
+import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
 import { isExternalServicesDisabled } from '../utils/externalServices';
 import {
   resolveCompanyIntegration,
@@ -380,7 +381,7 @@ function resolveAuthorizedEventConfigScope(req: AuthRequest, res: Response): str
 }
 
 // GET /api/events/search-config
-router.get('/search-config', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.get('/search-config', authenticateToken, requireCompanyFeature('radarEventosIa'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = resolveAuthorizedEventConfigScope(req, res);
     if (!companyId) return;
@@ -398,7 +399,7 @@ router.get('/search-config', authenticateToken, async (req: AuthRequest, res: Re
 });
 
 // PUT /api/events/search-config
-router.put('/search-config', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.put('/search-config', authenticateToken, requireCompanyFeature('radarEventosIa'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = resolveAuthorizedEventConfigScope(req, res);
     if (!companyId) return;
@@ -429,7 +430,7 @@ router.put('/search-config', authenticateToken, async (req: AuthRequest, res: Re
 });
 
 // POST /api/events/search-config/reset
-router.post('/search-config/reset', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/search-config/reset', authenticateToken, requireCompanyFeature('radarEventosIa'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = resolveAuthorizedEventConfigScope(req, res);
     if (!companyId) return;
@@ -459,7 +460,7 @@ router.post('/search-config/reset', authenticateToken, async (req: AuthRequest, 
 });
 
 // POST /api/events/search - Gemini AI Event Search
-router.post('/search', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/search', authenticateToken, requireCompanyFeature('radarEventosIa'), async (req: AuthRequest, res: Response) => {
   const callStart = Date.now();
   let reservationId: string | undefined;
   let providerDispatched = false;
@@ -1104,7 +1105,7 @@ router.post('/search', authenticateToken, async (req: AuthRequest, res: Response
 });
 
 // GET /api/events/state-radar
-router.get('/state-radar', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.get('/state-radar', authenticateToken, requireCompanyFeature('radarEventosIa'), async (req: AuthRequest, res: Response) => {
   const callStart = Date.now();
   let reservationId: string | undefined;
   let providerDispatched = false;
@@ -1774,7 +1775,7 @@ function haversineDistanceKm(lat1: number, lon1: number, lat2: number, lon2: num
 }
 
 // GET /api/events/smart-route
-router.get('/smart-route', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.get('/smart-route', authenticateToken, requireCompanyFeature('roteiroInteligente'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     if (!companyId && req.user?.role !== 'SUPER_ADMIN') {
@@ -1891,7 +1892,7 @@ router.get('/smart-route', authenticateToken, async (req: AuthRequest, res: Resp
 });
 
 // GET /api/events
-router.get('/', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.get('/', authenticateToken, requireCompanyFeature('prospectosRoi'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     if (!companyId && req.user?.role !== 'SUPER_ADMIN') {
@@ -1910,7 +1911,7 @@ router.get('/', authenticateToken, async (req: AuthRequest, res: Response) => {
 });
 
 // POST /api/events
-router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/', authenticateToken, requireCompanyFeature('prospectosRoi'), async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
     if (!companyId && req.user?.role !== 'SUPER_ADMIN') {
@@ -1954,7 +1955,7 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
 });
 
 // PUT /api/events/:id/favorite
-router.put('/:id/favorite', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.put('/:id/favorite', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('prospectosRoi'), async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
     const { isFavorite } = req.body;
@@ -1981,7 +1982,7 @@ router.put('/:id/favorite', authenticateToken, requireAdminOrSupervisor, async (
 });
 
 // PUT /api/events/:id/prospect
-router.put('/:id/prospect', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.put('/:id/prospect', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('prospectosRoi'), async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
     const { isProspect } = req.body;
@@ -2009,7 +2010,7 @@ router.put('/:id/prospect', authenticateToken, requireAdminOrSupervisor, async (
 
 // DELETE /api/events/:id
 // Exclui evento comercial / prospecto da empresa com desvinculação segura de custos em transação
-router.delete('/:id', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.delete('/:id', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('prospectosRoi'), async (req: AuthRequest, res: Response) => {
   try {
     const eventId = String(req.params.id || '').trim();
     if (!eventId) {
@@ -2062,7 +2063,7 @@ router.delete('/:id', authenticateToken, requireAdminOrSupervisor, async (req: A
 
 // PATCH /api/events/:id/approve-roi
 // Tratar chamada de aprovação de ROI com regra financeira pendente sem lançamentos fictícios
-router.patch('/:id/approve-roi', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.patch('/:id/approve-roi', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('prospectosRoi'), async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
     const companyId = req.user?.companyId;
@@ -2088,7 +2089,7 @@ router.patch('/:id/approve-roi', authenticateToken, requireAdminOrSupervisor, as
 
 // POST /api/events/reservations/:id/resolve
 // Trata resposta tardia de provedor externo para resolver status pendente (PENDING_CONFIRMATION ou RESERVED)
-router.post('/reservations/:id/resolve', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/reservations/:id/resolve', authenticateToken, requireCompanyFeature('prospectosRoi'), async (req: AuthRequest, res: Response) => {
   try {
     const auth = await authorizeCompanyAdmin(req, res);
     if (!auth) return;

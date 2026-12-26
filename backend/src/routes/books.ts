@@ -3,6 +3,7 @@ import bcrypt from 'bcrypt';
 import { randomUUID } from 'crypto';
 import { prisma, Prisma } from '../services/prisma';
 import { authenticateToken as authMiddleware, AuthRequest, requireAdminOrSupervisor } from '../middleware/authMiddleware';
+import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
 import { isClientClosedForPhotographer } from '../utils/photographerIsolation';
 import { recordOperationalAuditEvent } from '../services/operationalAuditService';
 import { getCompanyOperationalConfig } from '../services/companyOperationalConfigService';
@@ -11,7 +12,7 @@ const router = express.Router();
 
 
 // Start Photographer Batch Session
-router.post('/session/start', authMiddleware, async (req: AuthRequest, res) => {
+router.post('/session/start', authMiddleware, requireCompanyFeature('moduloFotografo'), async (req: AuthRequest, res) => {
     try {
         const { batchId, eventName, city } = req.body;
         const photographerId = req.user?.id;
@@ -119,7 +120,7 @@ router.post('/session/start', authMiddleware, async (req: AuthRequest, res) => {
 });
 
 // Close Event Batch (Photographer)
-router.post('/close-event', authMiddleware, async (req: AuthRequest, res) => {
+router.post('/close-event', authMiddleware, requireCompanyFeature('moduloFotografo'), async (req: AuthRequest, res) => {
     try {
         const { eventName, city, clientIds, batchId } = req.body;
         const photographerId = req.user?.id;
@@ -349,7 +350,7 @@ router.post('/close-event', authMiddleware, async (req: AuthRequest, res) => {
 });
 
 // Release batch to stock (Admin)
-router.put('/batch/:id/release', authMiddleware, requireAdminOrSupervisor, async (req: AuthRequest, res) => {
+router.put('/batch/:id/release', authMiddleware, requireAdminOrSupervisor, requireCompanyFeature('rotasLotes'), async (req: AuthRequest, res) => {
     try {
         const { id } = req.params;
         const companyId = req.user?.companyId;
@@ -515,7 +516,7 @@ function classifyNonSaleReturn(
 }
 
 // Lista pendências de devolução física agrupadas por vendedor/lote com contador Bipados X de Y / Faltam Z
-router.get('/pending-returns', authMiddleware, requireAdminOrSupervisor, async (req: AuthRequest, res) => {
+router.get('/pending-returns', authMiddleware, requireAdminOrSupervisor, requireCompanyFeature('rotasLotes'), async (req: AuthRequest, res) => {
     try {
         const companyId = req.user?.companyId;
         if (!companyId && req.user?.role !== 'SUPER_ADMIN') {
@@ -718,7 +719,7 @@ router.get('/pending-returns', authMiddleware, requireAdminOrSupervisor, async (
 });
 
 // Receive returned book (Admin QR scan or code at base)
-router.post('/receive-return', authMiddleware, requireAdminOrSupervisor, async (req: AuthRequest, res) => {
+router.post('/receive-return', authMiddleware, requireAdminOrSupervisor, requireCompanyFeature('conferenciaQrBase'), async (req: AuthRequest, res) => {
     try {
         const { sequenceNumber, clientId, qrCode, code, condition } = req.body;
         const rawIdentifier =
@@ -948,7 +949,7 @@ router.post('/receive-return', authMiddleware, requireAdminOrSupervisor, async (
 });
 
 // Force release a single client to Admin (Photographer action)
-router.put('/client/:id/force-send', authMiddleware, async (req: AuthRequest, res) => {
+router.put('/client/:id/force-send', authMiddleware, requireCompanyFeature('rotasLotes'), async (req: AuthRequest, res) => {
     try {
         const { id } = req.params;
         const photographerId = req.user?.id;
@@ -1055,7 +1056,7 @@ router.put('/client/:id/force-send', authMiddleware, async (req: AuthRequest, re
 });
 
 // Force release a single client to Stock (Admin action)
-router.put('/client/:id/force-release', authMiddleware, requireAdminOrSupervisor, async (req: AuthRequest, res) => {
+router.put('/client/:id/force-release', authMiddleware, requireAdminOrSupervisor, requireCompanyFeature('rotasLotes'), async (req: AuthRequest, res) => {
     try {
         const { id } = req.params;
         const companyId = req.user?.companyId;
@@ -1122,7 +1123,7 @@ router.put('/client/:id/force-release', authMiddleware, requireAdminOrSupervisor
 });
 
 // Admin puxa do Vendedor (DISTRIBUTED -> IN_STOCK)
-router.put('/client/:id/force-return-to-stock', authMiddleware, requireAdminOrSupervisor, async (req: AuthRequest, res) => {
+router.put('/client/:id/force-return-to-stock', authMiddleware, requireAdminOrSupervisor, requireCompanyFeature('rotasLotes'), async (req: AuthRequest, res) => {
     try {
         const { id } = req.params;
         const companyId = req.user?.companyId;
@@ -1172,7 +1173,7 @@ router.put('/client/:id/force-return-to-stock', authMiddleware, requireAdminOrSu
 });
 
 // Vendedor força devolução pro Admin (DISTRIBUTED -> AWAITING_RETURN)
-router.put('/client/:id/force-return', authMiddleware, async (req: AuthRequest, res) => {
+router.put('/client/:id/force-return', authMiddleware, requireCompanyFeature('rotasLotes'), async (req: AuthRequest, res) => {
     try {
         const { id } = req.params;
         const sellerId = req.user?.id;
@@ -1247,7 +1248,7 @@ router.put('/client/:id/force-return', authMiddleware, async (req: AuthRequest, 
 });
 
 // Admin puxa do Rebolo (DISTRIBUTED_REBOLO -> IN_STOCK_REBOLO)
-router.put('/client/:id/force-return-rebolo-stock', authMiddleware, requireAdminOrSupervisor, async (req: AuthRequest, res) => {
+router.put('/client/:id/force-return-rebolo-stock', authMiddleware, requireAdminOrSupervisor, requireCompanyFeature('rebolo'), async (req: AuthRequest, res) => {
     try {
         const { id } = req.params;
         const companyId = req.user?.companyId;
@@ -1297,7 +1298,7 @@ router.put('/client/:id/force-return-rebolo-stock', authMiddleware, requireAdmin
 });
 
 // Rebolo força devolução pro Admin (DISTRIBUTED_REBOLO -> AWAITING_RETURN)
-router.put('/client/:id/force-return-rebolo', authMiddleware, async (req: AuthRequest, res) => {
+router.put('/client/:id/force-return-rebolo', authMiddleware, requireCompanyFeature('rebolo'), async (req: AuthRequest, res) => {
     try {
         const { id } = req.params;
         const sellerId = req.user?.id;
@@ -1539,7 +1540,7 @@ router.get('/search', authMiddleware, async (req: AuthRequest, res) => {
 });
 
 // List book batches
-router.get('/batch', authMiddleware, async (req: AuthRequest, res) => {
+router.get('/batch', authMiddleware, requireCompanyFeature('rotasLotes'), async (req: AuthRequest, res) => {
     try {
         const companyId = req.user?.companyId;
         const userRole = (req.user?.role || '').toUpperCase();
@@ -1708,7 +1709,7 @@ router.get('/batch', authMiddleware, async (req: AuthRequest, res) => {
 });
 
 // Update batch base city (Admin)
-router.patch('/batch/:id/base-city', authMiddleware, requireAdminOrSupervisor, async (req: AuthRequest, res) => {
+router.patch('/batch/:id/base-city', authMiddleware, requireAdminOrSupervisor, requireCompanyFeature('rotasLotes'), async (req: AuthRequest, res) => {
     try {
         const { id } = req.params;
         const { baseCity } = req.body;
@@ -1747,7 +1748,7 @@ router.patch('/batch/:id/base-city', authMiddleware, requireAdminOrSupervisor, a
 });
 
 // Lista fichas registradas como "Em Viagem" aguardando geração de novo lote (book virgem)
-router.get('/travel-virgin', authMiddleware, requireAdminOrSupervisor, async (req: AuthRequest, res) => {
+router.get('/travel-virgin', authMiddleware, requireAdminOrSupervisor, requireCompanyFeature('rotasLotes'), async (req: AuthRequest, res) => {
     try {
         const companyId = req.user?.companyId;
         if (!companyId && req.user?.role !== 'SUPER_ADMIN') {
@@ -1782,7 +1783,7 @@ router.get('/travel-virgin', authMiddleware, requireAdminOrSupervisor, async (re
 });
 
 // Gera um novo lote operacional (BookBatch) identificado a partir de fichas "Em Viagem" para nova tentativa
-router.post('/travel-batch', authMiddleware, requireAdminOrSupervisor, async (req: AuthRequest, res) => {
+router.post('/travel-batch', authMiddleware, requireAdminOrSupervisor, requireCompanyFeature('rotasLotes'), async (req: AuthRequest, res) => {
     try {
         const companyId = req.user?.companyId;
         if (!companyId && req.user?.role !== 'SUPER_ADMIN') {
@@ -1962,7 +1963,7 @@ router.post('/travel-batch', authMiddleware, requireAdminOrSupervisor, async (re
 });
 
 // Lista vendedores ativos e desbloqueados da mesma empresa para troca direta de books
-router.get('/peer-exchange/sellers', authMiddleware, async (req: AuthRequest, res) => {
+router.get('/peer-exchange/sellers', authMiddleware, requireCompanyFeature('trocaBooks'), async (req: AuthRequest, res) => {
     try {
         const companyId = req.user?.companyId;
         const requesterId = req.user?.id;
@@ -1997,7 +1998,7 @@ router.get('/peer-exchange/sellers', authMiddleware, async (req: AuthRequest, re
 
 // Troca direta de books entre vendedores ativos da mesma empresa sem aprovação prévia do Admin,
 // com validação autenticada (sessão ativa do solicitante + credencial/senha do parceiro) e Serializable + FOR UPDATE
-router.post('/peer-exchange', authMiddleware, async (req: AuthRequest, res) => {
+router.post('/peer-exchange', authMiddleware, requireCompanyFeature('trocaBooks'), async (req: AuthRequest, res) => {
     try {
         const requesterId = req.user?.id;
         const companyId = req.user?.companyId;

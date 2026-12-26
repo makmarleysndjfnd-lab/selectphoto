@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import { prisma } from '../services/prisma';
 import { authenticateToken, AuthRequest } from '../middleware/authMiddleware';
+import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
 import {
   AdvanceProfileRole,
   createDebitAdvance,
@@ -13,6 +14,7 @@ import {
 } from '../services/staffAdvanceService';
 
 const router = Router();
+router.use(authenticateToken, requireCompanyFeature('valesPendencias'));
 const ADMIN_ROLES = ['ADMIN', 'SUPER_ADMIN', 'COMPANY_ADMIN', 'SUPERVISOR', 'OWNER'];
 
 function isAdminRole(role?: string): boolean {

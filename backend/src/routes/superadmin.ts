@@ -7,6 +7,13 @@ import { claimSupportSessionToken } from '../services/supportCentralService';
 import { recordOperationalAuditEvent } from '../services/operationalAuditService';
 import { deleteCompanyAsSuperAdmin } from '../services/companyPurgeService';
 import {
+  CompanyFeaturesValidationError,
+  getCompanyFeatureCatalogPayload,
+  invalidateCompanyFeaturesCache,
+  normalizeAndValidateCompanyFeatures,
+  resolveCompanyFeatures,
+} from '../services/companyFeaturesService';
+import {
   formatTailMask,
   listCompanyGeminiModels,
   resolveCompanyAsaasStatus,
@@ -151,6 +158,7 @@ async function sanitizeCompanyForSuperAdmin(c: any, options?: { rethrowVaultErro
 
   const feeBps = typeof c.platformFeeBps === 'number' ? c.platformFeeBps : 250;
   const commStatus = c.commercialStatus || c.status || 'ACTIVE';
+  const resolvedFeatures = resolveCompanyFeatures(c.featureFlags, c.planPreset);
 
   return {
     ...safeCompany,
@@ -158,6 +166,12 @@ async function sanitizeCompanyForSuperAdmin(c: any, options?: { rethrowVaultErro
     platformFeePercent: Number((feeBps / 100).toFixed(2)),
     commercialStatus: commStatus,
     commercialStatusReason: c.commercialStatusReason || null,
+    planPreset: resolvedFeatures.planPreset,
+    featureFlags: resolvedFeatures.features,
+    companyFeatures: resolvedFeatures.features,
+    soloMode: resolvedFeatures.soloMode,
+    enabledFeaturesCount: resolvedFeatures.enabledCount,
+    totalFeaturesCount: resolvedFeatures.totalCount,
     integrationsSummary: {
       asaas: {
         configured: asaasInfo.configured,
@@ -194,6 +208,16 @@ async function sanitizeCompanyForSuperAdmin(c: any, options?: { rethrowVaultErro
     },
   };
 }
+
+// Catálogo canônico de módulos e presets para o SuperAdmin
+router.get('/feature-catalog', authenticateToken, requireSuperAdmin, async (_req: AuthRequest, res: Response) => {
+  try {
+    return res.json(getCompanyFeatureCatalogPayload());
+  } catch (error) {
+    console.error('Error fetching feature catalog:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
 
 // Get all companies (sanitizado sem chaves em texto plano)
 router.get('/companies', authenticateToken, requireSuperAdmin, async (req: AuthRequest, res: Response) => {
@@ -250,6 +274,8 @@ router.post('/companies', authenticateToken, requireSuperAdmin, async (req: Auth
       adminContactPhone,
       contractNotes,
       classification,
+      planPreset,
+      featureFlags,
       commercialStatus,
       commercialStatusReason,
       geminiApiKey,
@@ -259,6 +285,20 @@ router.post('/companies', authenticateToken, requireSuperAdmin, async (req: Auth
     if (!name || typeof name !== 'string' || !name.trim()) {
       res.status(400).json({ error: 'Nome da empresa é obrigatório.' });
       return;
+    }
+
+    const hasExplicitFeatures = planPreset !== undefined || featureFlags !== undefined;
+    let normalizedFeatures = resolveCompanyFeatures(null, 'FULL');
+    if (hasExplicitFeatures) {
+      try {
+        normalizedFeatures = normalizeAndValidateCompanyFeatures(featureFlags, planPreset);
+      } catch (err) {
+        if (err instanceof CompanyFeaturesValidationError) {
+          res.status(err.status).json({ error: err.message, code: err.code });
+          return;
+        }
+        throw err;
+      }
     }
 
     const parsedBps = parsePlatformFeeBps(req.body);
@@ -284,6 +324,10 @@ router.post('/companies', authenticateToken, requireSuperAdmin, async (req: Auth
         planLimit: planLimit || 500,
         platformFeeBps: feeBps,
         classification: normalizedClassification,
+        planPreset: normalizedFeatures.planPreset,
+        featureFlags: hasExplicitFeatures
+          ? (normalizedFeatures.features as unknown as Prisma.InputJsonValue)
+          : Prisma.JsonNull,
         commercialStatus: validCommStatus,
         commercialStatusReason: typeof commercialStatusReason === 'string' && commercialStatusReason.trim() ? commercialStatusReason.trim() : null,
         status: isSusp ? 'SUSPENDED' : 'ACTIVE',
@@ -291,6 +335,30 @@ router.post('/companies', authenticateToken, requireSuperAdmin, async (req: Auth
         ...(isSusp ? { suspensionReason: commercialStatusReason || 'Suspensa no cadastro', suspendedAt: new Date(), suspendedByUserId: req.user?.id || null } : {}),
       },
     });
+    invalidateCompanyFeaturesCache(company.id);
+
+    if (hasExplicitFeatures) {
+      await recordOperationalAuditEvent({
+        companyId: company.id,
+        category: 'GOVERNANCE',
+        action: 'COMPANY_FEATURES_CONFIGURED',
+        entityType: 'COMPANY',
+        entityReference: company.name,
+        entityId: company.id,
+        previousValues: null,
+        newValues: {
+          planPreset: normalizedFeatures.planPreset,
+          soloMode: normalizedFeatures.soloMode,
+          enabledFeaturesCount: normalizedFeatures.enabledCount,
+          featureFlags: normalizedFeatures.features,
+        },
+        reason: 'Configuração inicial de módulos da empresa',
+        authorUserId: req.user!.id,
+        authorName: req.user!.name || 'SuperAdmin',
+        authorRole: 'SUPER_ADMIN',
+        ipAddress: req.ip || null,
+      });
+    }
 
     await syncCompanyPlatformRateFromBps(
       company.id,
@@ -355,12 +423,28 @@ router.put('/companies/:id', authenticateToken, requireSuperAdmin, async (req: A
       contractNotes,
       isActive,
       classification,
+      planPreset,
+      featureFlags,
       commercialStatus,
       commercialStatusReason,
       geminiApiKey,
       asaasApiKey,
       asaasEnvironment,
     } = req.body;
+
+    const hasFeatureUpdate = planPreset !== undefined || featureFlags !== undefined;
+    let nextResolvedFeatures = resolveCompanyFeatures(existing.featureFlags, existing.planPreset);
+    if (hasFeatureUpdate) {
+      try {
+        nextResolvedFeatures = normalizeAndValidateCompanyFeatures(featureFlags, planPreset);
+      } catch (err) {
+        if (err instanceof CompanyFeaturesValidationError) {
+          res.status(err.status).json({ error: err.message, code: err.code });
+          return;
+        }
+        throw err;
+      }
+    }
 
     const cleanCnpj =
       cnpj !== undefined
@@ -439,6 +523,12 @@ router.put('/companies/:id', authenticateToken, requireSuperAdmin, async (req: A
         ...(classification === 'OPERATIONAL' || classification === 'TEST_DEMO'
           ? { classification }
           : {}),
+        ...(hasFeatureUpdate
+          ? {
+              planPreset: nextResolvedFeatures.planPreset,
+              featureFlags: nextResolvedFeatures.features as unknown as Prisma.InputJsonValue,
+            }
+          : {}),
         ...(nextCommStatus === 'SUSPENDED'
           ? {
               suspensionReason: nextCommReason || 'Suspensão comercial',
@@ -499,8 +589,59 @@ router.put('/companies/:id', authenticateToken, requireSuperAdmin, async (req: A
       });
     }
 
+    if (hasFeatureUpdate) {
+      invalidateCompanyFeaturesCache(updated.id);
+    }
+
+    let impactedActiveUsersCount = 0;
+    if (hasFeatureUpdate) {
+      if (!nextResolvedFeatures.features.funcionariosEquipes) {
+        impactedActiveUsersCount = await prisma.user.count({
+          where: {
+            companyId: updated.id,
+            active: true,
+            role: { notIn: ['ADMIN', 'COMPANY_ADMIN', 'SUPER_ADMIN'] },
+          },
+        });
+      } else if (!nextResolvedFeatures.features.moduloFotografo) {
+        impactedActiveUsersCount = await prisma.user.count({
+          where: {
+            companyId: updated.id,
+            active: true,
+            role: 'PHOTOGRAPHER',
+          },
+        });
+      }
+
+      await recordOperationalAuditEvent({
+        companyId: updated.id,
+        category: 'GOVERNANCE',
+        action: 'COMPANY_FEATURES_UPDATED',
+        entityType: 'COMPANY',
+        entityReference: updated.name,
+        entityId: updated.id,
+        previousValues: {
+          planPreset: existing.planPreset,
+          featureFlags: existing.featureFlags,
+        },
+        newValues: {
+          planPreset: nextResolvedFeatures.planPreset,
+          soloMode: nextResolvedFeatures.soloMode,
+          enabledFeaturesCount: nextResolvedFeatures.enabledCount,
+          impactedActiveUsersCount,
+          featureFlags: nextResolvedFeatures.features,
+        },
+        reason: 'Atualização de módulos personalizáveis da empresa pelo SuperAdmin',
+        authorUserId: req.user!.id,
+        authorName: req.user!.name || 'SuperAdmin',
+        authorRole: 'SUPER_ADMIN',
+        ipAddress: req.ip || null,
+      });
+    }
+
     const refreshed = await prisma.company.findUniqueOrThrow({ where: { id: updated.id } });
-    res.json(await sanitizeCompanyForSuperAdmin(refreshed));
+    const sanitized = await sanitizeCompanyForSuperAdmin(refreshed);
+    res.json({ ...sanitized, impactedActiveUsersCount });
   } catch (error: any) {
     if (sendVaultUnavailableIfApplicable(res, error)) return;
     if (error?.status) {

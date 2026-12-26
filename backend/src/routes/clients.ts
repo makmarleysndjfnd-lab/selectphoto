@@ -2,6 +2,8 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '../services/prisma';
 import { randomUUID } from 'crypto';
 import { authenticateToken, AuthRequest, requireAdminOrSupervisor } from '../middleware/authMiddleware';
+import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
+import { getCompanyFeaturesById } from '../services/companyFeaturesService';
 import { getNextVisibleCode } from '../utils/visibleCode';
 import { isClientClosedForPhotographer, sanitizeClientForPhotographer } from '../utils/photographerIsolation';
 import { recordOperationalAuditEvent } from '../services/operationalAuditService';
@@ -43,6 +45,107 @@ const ALLOWED_SYNC_CLIENT_FIELDS = [
   'batchId'
 ] as const;
 
+// Criar ficha direta pronta para venda (Modo Solo / Vendedor Independente / Admin sem lote)
+router.post('/direct', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const companyId = req.user?.companyId;
+    const actorId = req.user?.id;
+    const actorRole = String(req.user?.role || '').toUpperCase();
+
+    if (!companyId || !actorId) {
+      return res.status(403).json({ error: 'Empresa ou usuário não identificado.' });
+    }
+    if (actorRole === 'PHOTOGRAPHER') {
+      return res.status(403).json({ error: 'Fotógrafos devem cadastrar fichas pelo fluxo de captura/sync.' });
+    }
+
+    const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (!rawName) {
+      return res.status(400).json({ error: 'Nome do cliente é obrigatório.' });
+    }
+
+    let targetSellerId = typeof req.body?.assignedSellerId === 'string' && req.body.assignedSellerId.trim()
+      ? req.body.assignedSellerId.trim()
+      : actorId;
+
+    if (targetSellerId !== actorId) {
+      const targetUser = await prisma.user.findFirst({
+        where: { id: targetSellerId, companyId },
+        select: { id: true },
+      });
+      if (!targetUser) {
+        targetSellerId = actorId;
+      }
+    }
+
+    const sanitizedData: Record<string, any> = {};
+    for (const field of ALLOWED_SYNC_CLIENT_FIELDS) {
+      if (field === 'batchId') continue;
+      if (req.body?.[field] !== undefined) {
+        sanitizedData[field] = req.body[field];
+      }
+    }
+
+    const seqNumRaw = typeof req.body?.sequenceNumber === 'string' ? req.body.sequenceNumber.trim() : '';
+    const clientUuid = typeof req.body?.uuid === 'string' && req.body.uuid.trim()
+      ? req.body.uuid.trim()
+      : randomUUID();
+    const validChildren = Array.isArray(req.body?.children)
+      ? req.body.children
+          .filter((c: any) => String(c?.name || '').trim().length > 0)
+          .map((c: any) => ({
+            name: String(c.name).trim(),
+            age: typeof c.age === 'string' ? (parseInt(c.age, 10) || 0) : (Number(c.age) || 0),
+          }))
+      : [];
+
+    const created = await prisma.$transaction(async (tx) => {
+      const visibleCode = await getNextVisibleCode(tx);
+      const newClient = await tx.client.create({
+        data: {
+          ...sanitizedData,
+          name: rawName,
+          uuid: clientUuid,
+          visibleCode,
+          sequenceNumber: seqNumRaw || visibleCode,
+          status: 'SYNCED',
+          bookStatus: 'DISTRIBUTED',
+          commercialCycle: 1,
+          companyId,
+          assignedSellerId: targetSellerId,
+          children: validChildren.length > 0 ? { create: validChildren } : undefined,
+        },
+        include: { children: true },
+      });
+
+      await tx.clientTimeline.create({
+        data: {
+          clientId: newClient.id,
+          cycle: 1,
+          action: 'DIRECT_CREATED',
+          newStatus: 'DISTRIBUTED',
+          authorId: actorId,
+          authorRole: actorRole || null,
+          metadata: {
+            source: 'direct',
+            uuid: clientUuid,
+            visibleCode,
+            sequenceNumber: seqNumRaw || visibleCode,
+            city: sanitizedData.city || null,
+          },
+        },
+      });
+
+      return newClient;
+    });
+
+    return res.status(201).json(created);
+  } catch (error: any) {
+    console.error('Error creating direct client:', error);
+    return res.status(500).json({ error: 'Falha ao cadastrar ficha direta.' });
+  }
+});
+
 // Sync clients from mobile (batch)
 router.post('/sync', authenticateToken, async (req: AuthRequest, res: Response) => {
   const { clients } = req.body;
@@ -52,6 +155,8 @@ router.post('/sync', authenticateToken, async (req: AuthRequest, res: Response) 
     res.status(403).json({ error: 'Company association is required for client sync' });
     return;
   }
+
+  const syncCompanyFeatures = await getCompanyFeaturesById(companyId);
 
   if (!Array.isArray(clients)) {
     res.status(400).json({ error: 'Expected an array of clients' });
@@ -106,6 +211,15 @@ router.post('/sync', authenticateToken, async (req: AuthRequest, res: Response) 
         photographerId = req.user.id;
       }
       if (!assignedSellerId && (req.user?.role === 'SELLER' || req.user?.role === 'SELLER_MANAGER')) {
+        assignedSellerId = req.user.id;
+      }
+
+      const isSoloDirectSync =
+        (syncCompanyFeatures.soloMode || !syncCompanyFeatures.features.rotasLotes) &&
+        !sanitizedData.batchId &&
+        !photographerId;
+
+      if (isSoloDirectSync && !assignedSellerId && req.user?.id) {
         assignedSellerId = req.user.id;
       }
 
@@ -300,7 +414,7 @@ router.post('/sync', authenticateToken, async (req: AuthRequest, res: Response) 
             localId: clientLocalId,
             signatureUrl: finalSignatureUrl,
             status: 'SYNCED',
-            bookStatus: 'CREATED',
+            bookStatus: isSoloDirectSync ? 'DISTRIBUTED' : 'CREATED',
             commercialCycle: 1,
             companyId,
             photographerId,
@@ -439,7 +553,7 @@ router.get('/', authenticateToken, async (req: AuthRequest, res: Response) => {
 });
 
 // Resumo gerencial de fichas em produção (Admin visualiza resumo por fotógrafo, local e lote, sem acesso às fichas individuais)
-router.get('/production-summary', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.get('/production-summary', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('rotasLotes'), async (req: AuthRequest, res: Response) => {
   try {
     const userCompanyId = req.user?.companyId;
     if (!userCompanyId && req.user?.role !== 'SUPER_ADMIN') {
@@ -502,7 +616,7 @@ router.get('/production-summary', authenticateToken, requireAdminOrSupervisor, a
 });
 
 // Release city for routing (sets releasedForRouting = true)
-router.put('/release-city', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.put('/release-city', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('rotasLotes'), async (req: AuthRequest, res: Response) => {
   try {
     const userCompanyId = req.user?.companyId;
     if (!userCompanyId) return res.status(403).json({ error: 'Empresa não identificada' });
@@ -531,7 +645,7 @@ router.put('/release-city', authenticateToken, requireAdminOrSupervisor, async (
 });
 
 // Confirm arrival from gráfica — moves AWAITING_RELEASE → IN_STOCK scoped by exact clientIds or eventName + city
-router.put('/confirm-grafica', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.put('/confirm-grafica', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('rotasLotes'), async (req: AuthRequest, res: Response) => {
   try {
     const userCompanyId = req.user?.companyId;
     if (!userCompanyId) return res.status(403).json({ error: 'Empresa não identificada' });
@@ -632,7 +746,7 @@ router.get('/by-city', authenticateToken, async (req: AuthRequest, res: Response
 });
 
 // Consultar configuração de validade do Rebolo da empresa
-router.get('/rebolo-settings', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.get('/rebolo-settings', authenticateToken, requireCompanyFeature('rebolo'), async (req: AuthRequest, res: Response) => {
   try {
     const userCompanyId = req.user?.companyId;
     if (!userCompanyId) return res.status(403).json({ error: 'Empresa não identificada' });
@@ -658,7 +772,7 @@ router.get('/rebolo-settings', authenticateToken, async (req: AuthRequest, res: 
 });
 
 // Atualizar configuração de validade do Rebolo (padrão 365 dias)
-router.patch('/rebolo-settings', authenticateToken, requireAdminOrSupervisor, async (req: AuthRequest, res: Response) => {
+router.patch('/rebolo-settings', authenticateToken, requireAdminOrSupervisor, requireCompanyFeature('rebolo'), async (req: AuthRequest, res: Response) => {
   try {
     const userCompanyId = req.user?.companyId;
     if (!userCompanyId) return res.status(403).json({ error: 'Empresa não identificada' });
@@ -723,7 +837,7 @@ router.patch('/rebolo-settings', authenticateToken, requireAdminOrSupervisor, as
 });
 
 // Get rebolos (clients with rebolo status or non-sales history)
-router.get('/rebolos', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.get('/rebolos', authenticateToken, requireCompanyFeature('rebolo'), async (req: AuthRequest, res: Response) => {
   try {
     const userCompanyId = req.user?.companyId;
     if (!userCompanyId) return res.status(403).json({ error: 'Empresa não identificada' });
@@ -954,7 +1068,7 @@ router.post('/assign-seller', authenticateToken, requireAdminOrSupervisor, async
 });
 
 // Get clients by photographer (Restrito à produção - somente fichas em produção CREATED)
-router.get('/photographer', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.get('/photographer', authenticateToken, requireCompanyFeature('moduloFotografo'), async (req: AuthRequest, res: Response) => {
   try {
     const userCompanyId = req.user?.companyId;
     if (!userCompanyId) return res.status(403).json({ error: 'Empresa não identificada' });

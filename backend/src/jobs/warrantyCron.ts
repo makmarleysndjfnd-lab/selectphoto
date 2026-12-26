@@ -4,6 +4,7 @@ import { sendPushNotification } from '../utils/firebaseConfig';
 import { s3 } from '../middleware/upload';
 import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { toBrtStartOfDay } from '../utils/brtDate';
+import { getCompanyFeaturesById } from '../services/companyFeaturesService';
 
 // This function checks the cars and generates notifications
 export const checkWarranties = async () => {
@@ -28,6 +29,10 @@ export const checkWarranties = async () => {
     });
 
     for (const car of cars) {
+      if (car.companyId) {
+        const compFeatures = await getCompanyFeaturesById(car.companyId);
+        if (!compFeatures.features.frotaVeiculos) continue;
+      }
       // -- 1. WARRANTY TEXT CHECK --
       if (car.warrantyParts) {
         const warrantyText = car.warrantyParts.toLowerCase();
@@ -163,6 +168,10 @@ export const requestWeeklyKm = async () => {
     });
 
     for (const car of cars) {
+      if (car.companyId) {
+        const compFeatures = await getCompanyFeaturesById(car.companyId);
+        if (!compFeatures.features.frotaVeiculos || !compFeatures.features.checklistFrota) continue;
+      }
       if (car.currentUser && car.currentUser.usesOwnCar === false) {
         const title = `Atualização de Quilometragem`;
         const message = `Por favor, informe a quilometragem atual do veículo ${car.plate}.`;
@@ -234,6 +243,8 @@ export const checkOverdueKmRequests = async () => {
       for (const req of pendingRequests) {
         const targetCompanyId = req.companyId || req.recipient?.companyId || null;
         if (!targetCompanyId) continue;
+        const compFeatures = await getCompanyFeaturesById(targetCompanyId);
+        if (!compFeatures.features.frotaVeiculos || !compFeatures.features.checklistFrota) continue;
         const companyAdmins = admins.filter(a => a.companyId === targetCompanyId);
         const title = `Atraso no KM: ${req.recipient.name}`;
         const message = `O funcionário ${req.recipient.name} está há mais de 2 dias sem preencher o KM. O aplicativo dele foi bloqueado.`;

@@ -14,9 +14,50 @@ import {
   upsertCompanyOperationalConfig,
   upsertSellerCommissionOverride,
 } from '../services/companyOperationalConfigService';
+import {
+  getCompanyFeatureCatalogPayload,
+  getCompanyFeaturesById,
+} from '../services/companyFeaturesService';
 
 const router = Router();
 const uploadDir = path.resolve(__dirname, '../../uploads');
+
+// GET /api/company/features
+// Retorna os módulos resolvidos, preset e soloMode da empresa autenticada
+router.get('/features', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const companyId = req.user?.companyId;
+    if (!companyId) {
+      if (req.user?.role === 'SUPER_ADMIN') {
+        const catalog = getCompanyFeatureCatalogPayload();
+        res.json({
+          companyId: null,
+          planPreset: 'FULL',
+          companyFeatures: catalog.presets[0].flags,
+          soloMode: false,
+          enabledCount: catalog.totalFeatures,
+          totalCount: catalog.totalFeatures,
+        });
+        return;
+      }
+      res.status(403).json({ error: 'Empresa não identificada no token.' });
+      return;
+    }
+
+    const resolved = await getCompanyFeaturesById(companyId, { skipCache: true });
+    res.json({
+      companyId,
+      planPreset: resolved.planPreset,
+      companyFeatures: resolved.features,
+      soloMode: resolved.soloMode,
+      enabledCount: resolved.enabledCount,
+      totalCount: resolved.totalCount,
+    });
+  } catch (err) {
+    console.error('Erro ao consultar módulos da empresa:', err);
+    res.status(500).json({ error: 'Erro ao consultar módulos da empresa.' });
+  }
+});
 
 function resolveAuthorizedCompanyScope(req: AuthRequest, res: Response): string | null {
   const role = String(req.user?.role || '').toUpperCase();
