@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../servicos/servico_api.dart';
+import '../modelos/company_features.dart';
+import '../widgets/company_features_selector.dart';
 import 'painel_proprietario_integracoes.dart';
 import 'painel_proprietario_faturamento.dart';
 import 'painel_proprietario_suporte.dart';
@@ -868,6 +870,73 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     );
   }
 
+  Map<String, bool> _extractCompanyFlags(Map<String, dynamic> empresa) {
+    final raw = empresa['companyFeatures'] ?? empresa['featureFlags'];
+    final map = raw is Map ? raw.map((k, v) => MapEntry(k.toString(), v)) : null;
+    final parsed = CompanyFeatures.fromJson(
+      map,
+      presetFallback: empresa['planPreset']?.toString(),
+    );
+    return Map<String, bool>.from(parsed.flags);
+  }
+
+  Future<void> _abrirConfiguradorModulosDireto(Map<String, dynamic> empresa) async {
+    final compId = empresa['id']?.toString() ?? '';
+    if (compId.isEmpty) return;
+    final compTitle = (empresa['tradeName']?.toString().trim().isNotEmpty == true)
+        ? empresa['tradeName'].toString()
+        : (empresa['name'] ?? 'Empresa').toString();
+    final initialFlags = _extractCompanyFlags(empresa);
+    final initialPreset = (empresa['planPreset']?.toString().isNotEmpty == true)
+        ? empresa['planPreset'].toString()
+        : CompanyFeaturesEngine.deducePreset(initialFlags);
+
+    final result = await showCompanyFeaturesConfiguratorSheet(
+      context,
+      companyTitle: compTitle,
+      initialPreset: initialPreset,
+      initialFlags: initialFlags,
+      confirmButtonLabel: 'Salvar Módulos',
+    );
+    if (result == null || !mounted) return;
+
+    final authed = await _garantirStepUpAuth('Atualização de módulos da empresa $compTitle');
+    if (!authed || !mounted) return;
+
+    try {
+      final resp = await _api.updateOwnerCompany(
+        compId,
+        {
+          'planPreset': result.planPreset,
+          'featureFlags': result.featureFlags,
+        },
+        stepUpToken: _stepUpToken,
+      );
+      _carregarDados();
+      if (!mounted) return;
+      final impacted = (resp['impactedActiveUsersCount'] is num)
+          ? (resp['impactedActiveUsersCount'] as num).toInt()
+          : 0;
+      final presetLabel = CompanyFeaturesEngine.presetLabelPtBr(result.planPreset);
+      final msg = impacted > 0
+          ? 'Módulos salvos ($presetLabel · ${result.enabledCount}/32). Atenção: $impacted usuário(s) de perfil desabilitado terão novas sessões bloqueadas sem perda de histórico.'
+          : 'Módulos atualizados: $presetLabel (${result.enabledCount}/32 funções ativas).';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: impacted > 0 ? const Color(0xFFD97706) : Colors.green,
+          duration: Duration(seconds: impacted > 0 ? 6 : 3),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Erro ao salvar módulos: $e'), backgroundColor: Colors.redAccent),
+        );
+      }
+    }
+  }
+
   // ── Modal de Cadastro de Empresa ──────────────────────────────────────────
 
   void _abrirModalNovaEmpresa() {
@@ -882,6 +951,8 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     final justificativaController = TextEditingController(text: 'Contrato de adesão inicial');
     String selectedCommercialStatus = 'ACTIVE';
     String selectedClassification = 'OPERATIONAL';
+    String selectedPlanPreset = 'FULL';
+    Map<String, bool> selectedFeatureFlags = CompanyFeaturesEngine.fullPresetFlags;
 
     showDialog(
       context: context,
@@ -991,6 +1062,27 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                   style: const TextStyle(color: Colors.white),
                   decoration: const InputDecoration(labelText: 'Justificativa Contratual / Aviso', labelStyle: TextStyle(color: Color(0xFF94A3B8))),
                 ),
+                CompanyFeaturesSummaryCard(
+                  planPreset: selectedPlanPreset,
+                  featureFlags: selectedFeatureFlags,
+                  onConfigureTap: () async {
+                    final sel = await showCompanyFeaturesConfiguratorSheet(
+                      dialogCtx,
+                      companyTitle: nomeController.text.trim().isNotEmpty
+                          ? nomeController.text.trim()
+                          : 'Nova Empresa',
+                      initialPreset: selectedPlanPreset,
+                      initialFlags: selectedFeatureFlags,
+                      confirmButtonLabel: 'Aplicar ao Cadastro',
+                    );
+                    if (sel != null) {
+                      setDialogState(() {
+                        selectedPlanPreset = sel.planPreset;
+                        selectedFeatureFlags = sel.featureFlags;
+                      });
+                    }
+                  },
+                ),
               ],
             ),
           ),
@@ -1026,6 +1118,8 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                     'commercialStatus': selectedCommercialStatus,
                     'commercialStatusReason': justificativaController.text.trim(),
                     'initialRateReason': justificativaController.text.trim(),
+                    'planPreset': selectedPlanPreset,
+                    'featureFlags': selectedFeatureFlags,
                   }, stepUpToken: _stepUpToken);
 
                   if (ctx.mounted) Navigator.of(ctx).pop();
@@ -1068,6 +1162,10 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     }
     final motivoComercialController =
         TextEditingController(text: empresa['commercialStatusReason']?.toString() ?? '');
+    Map<String, bool> selectedFeatureFlags = _extractCompanyFlags(empresa);
+    String selectedPlanPreset = (empresa['planPreset']?.toString().isNotEmpty == true)
+        ? empresa['planPreset'].toString()
+        : CompanyFeaturesEngine.deducePreset(selectedFeatureFlags);
 
     showDialog(
       context: context,
@@ -1169,6 +1267,27 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                       labelText: 'Motivo / Observação Comercial',
                       labelStyle: TextStyle(color: Color(0xFF94A3B8))),
                 ),
+                CompanyFeaturesSummaryCard(
+                  planPreset: selectedPlanPreset,
+                  featureFlags: selectedFeatureFlags,
+                  onConfigureTap: () async {
+                    final sel = await showCompanyFeaturesConfiguratorSheet(
+                      dialogCtx,
+                      companyTitle: (fantasiaController.text.trim().isNotEmpty
+                              ? fantasiaController.text.trim()
+                              : nomeController.text.trim()),
+                      initialPreset: selectedPlanPreset,
+                      initialFlags: selectedFeatureFlags,
+                      confirmButtonLabel: 'Aplicar Alterações',
+                    );
+                    if (sel != null) {
+                      setDialogState(() {
+                        selectedPlanPreset = sel.planPreset;
+                        selectedFeatureFlags = sel.featureFlags;
+                      });
+                    }
+                  },
+                ),
               ],
             ),
           ),
@@ -1191,7 +1310,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                 if (!authed || !mounted) return;
                 final parsedFee = double.tryParse(taxaController.text.replaceAll(',', '.'));
                 try {
-                  await _api.updateOwnerCompany(
+                  final resp = await _api.updateOwnerCompany(
                     empresa['id'].toString(),
                     {
                       'name': nomeController.text.trim(),
@@ -1204,16 +1323,26 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                       if (parsedFee != null) 'platformFeePercent': parsedFee,
                       'commercialStatus': selectedCommercialStatus,
                       'commercialStatusReason': motivoComercialController.text.trim(),
+                      'planPreset': selectedPlanPreset,
+                      'featureFlags': selectedFeatureFlags,
                     },
                     stepUpToken: _stepUpToken,
                   );
                 if (ctx.mounted) Navigator.of(ctx).pop();
                 _carregarDados();
                 if (mounted) {
+                  final impacted = (resp['impactedActiveUsersCount'] is num)
+                      ? (resp['impactedActiveUsersCount'] as num).toInt()
+                      : 0;
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Dados comerciais da empresa atualizados com sucesso!'),
-                      backgroundColor: Colors.green,
+                    SnackBar(
+                      content: Text(
+                        impacted > 0
+                            ? 'Empresa e módulos atualizados! Atenção: $impacted usuário(s) de perfil desabilitado terão acesso bloqueado sem perder histórico.'
+                            : 'Dados comerciais e módulos da empresa atualizados com sucesso!',
+                      ),
+                      backgroundColor: impacted > 0 ? const Color(0xFFD97706) : Colors.green,
+                      duration: Duration(seconds: impacted > 0 ? 6 : 3),
                     ),
                   );
                 }
@@ -1898,6 +2027,49 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                     ),
                   ),
                 ),
+                InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: () => _abrirConfiguradorModulosDireto(empresa),
+                  child: Builder(
+                    builder: (_) {
+                      final compFlags = _extractCompanyFlags(empresa);
+                      final enabledCount = compFlags.values.where((v) => v).length;
+                      final preset = (empresa['planPreset']?.toString().isNotEmpty == true)
+                          ? empresa['planPreset'].toString()
+                          : CompanyFeaturesEngine.deducePreset(compFlags);
+                      final presetText = CompanyFeaturesEngine.presetLabelPtBr(preset);
+                      final isSolo = compFlags['funcionariosEquipes'] != true;
+                      final badgeColor = isSolo
+                          ? const Color(0xFF38BDF8)
+                          : (preset == 'FULL'
+                              ? const Color(0xFF10B981)
+                              : const Color(0xFFF59E0B));
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: badgeColor.withOpacity(0.16),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: badgeColor.withOpacity(0.55)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.tune_rounded, size: 11, color: badgeColor),
+                            const SizedBox(width: 4),
+                            Text(
+                              '$presetText · $enabledCount/32',
+                              style: TextStyle(
+                                color: badgeColor,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 8),
@@ -2169,6 +2341,13 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                   ),
                 ),
                 const Divider(color: Color(0xFF2A1B3D), height: 1),
+                buildOption(
+                  icon: Icons.tune_rounded,
+                  color: const Color(0xFFA855F7),
+                  title: 'Módulos e Funções (32 Liga/Desliga)',
+                  subtitle: 'Configurar plano Completo, Vendedor Solo, Vendas Simples ou Personalizado',
+                  onTap: () => _abrirConfiguradorModulosDireto(empresa),
+                ),
                 buildOption(
                   icon: Icons.percent_rounded,
                   color: const Color(0xFF38BDF8),

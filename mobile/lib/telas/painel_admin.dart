@@ -32,6 +32,10 @@ import 'tela_config_operacional_empresa.dart';
 import '../widgets/company_pix_dialog.dart';
 import '../utils/lumora_theme.dart';
 import 'painel_proprietario_empresas.dart';
+import '../modelos/company_features.dart';
+import '../provedores/provedor_funcionalidades_empresa.dart';
+import 'visao_fichas_solo_admin.dart';
+import 'tela_agenda.dart';
 
 // ── Constantes visuais ────────────────────────────────────────────────────────
 const _accentPurple = Color(0xFF9C27B0);
@@ -673,20 +677,70 @@ class _AdminDashboardState extends State<AdminDashboard>
     }
   }
 
+  int _defaultNavIndexFor(CompanyFeatures f) {
+    if (f.rotasLotes) return 13;
+    return 17; // Minhas Fichas & Vender (Modo Solo / Direto)
+  }
+
+  bool _isNavIndexAllowed(int idx, CompanyFeatures f) {
+    switch (idx) {
+      case 0:
+        return f.radarEventosIa || f.prospectosRoi;
+      case 1:
+        return f.rotasLotes && f.estoqueVirgem;
+      case 2:
+        return f.rotasLotes && f.rebolo;
+      case 3:
+        return f.frotaVeiculos;
+      case 4:
+        return f.saudeEmpresa;
+      case 5:
+        return f.funcionariosEquipes;
+      case 7:
+        return f.fechamentoDiario;
+      case 8:
+        return f.estoqueCapas;
+      case 9:
+        return f.estatisticasBi;
+      case 10:
+        return true;
+      case 12:
+        return f.crediario;
+      case 13:
+        return f.rotasLotes;
+      case 14:
+        return f.conferenciaQrVenda;
+      case 15:
+      case 16:
+        return f.valesPendencias;
+      case 17:
+        return true;
+      default:
+        return f.rotasLotes;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    final initialFeatures = CompanyFeaturesProvider.instance.current;
+    _navIndex = _defaultNavIndexFor(initialFeatures);
     _animController = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 600));
     _fadeAnim = CurvedAnimation(parent: _animController, curve: Curves.easeOut);
     _animController.forward();
-    _loadUpcomingEvents();
+    if (initialFeatures.radarEventosIa) {
+      _loadUpcomingEvents();
+    }
     _fetchUnreadNotifications();
-    _loadCompanySellers();
+    if (initialFeatures.funcionariosEquipes) {
+      _loadCompanySellers();
+    }
     _loadClients();
     _checkAutomaticBackup();
     _loadUserData();
     _checkSupportAndGovernanceStatus();
+    ApiService().getCompanyFeatures().catchError((_) => <String, dynamic>{});
   }
 
   Future<void> _checkSupportAndGovernanceStatus() async {
@@ -1067,6 +1121,19 @@ class _AdminDashboardState extends State<AdminDashboard>
   }
 
   Widget _buildSideMenu() {
+    final features = context.watch<CompanyFeaturesProvider>().current;
+    final showSoloFichas = features.soloMode || !features.rotasLotes;
+    final hasOpsSection = showSoloFichas ||
+        features.rotasLotes ||
+        features.estatisticasBi ||
+        features.estoqueCapas ||
+        features.radarEventosIa;
+    final hasRhSection = features.funcionariosEquipes ||
+        features.frotaVeiculos ||
+        features.comissoes ||
+        features.conferenciaQrVenda ||
+        features.rebolo;
+
     return Container(
       width: 250,
       color: const Color(0xFF1A0030),
@@ -1092,35 +1159,64 @@ class _AdminDashboardState extends State<AdminDashboard>
                   color: Colors.white,
                   fontSize: 18,
                   fontWeight: FontWeight.bold)),
-          const Text('Admin Web',
-              style: TextStyle(color: Color(0xFFCE93D8), fontSize: 14)),
+          Text(
+            features.soloMode ? 'Modo Vendedor Solo' : 'Admin Web',
+            style: const TextStyle(color: Color(0xFFCE93D8), fontSize: 14),
+          ),
           const SizedBox(height: 20),
           Expanded(
             child: ListView(
               padding: EdgeInsets.zero,
               children: [
-                Theme(
-                  data: Theme.of(context)
-                      .copyWith(dividerColor: Colors.transparent),
-                  child: ExpansionTile(
-                    title: const Text('OPERAÇÕES E PRODUTOS',
-                        style: TextStyle(
-                            color: Color(0xFF90CAF9),
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold)),
-                    initiallyExpanded: true,
-                    iconColor: const Color(0xFF90CAF9),
-                    collapsedIconColor: const Color(0xFF90CAF9),
-                    children: [
-                      _sideMenuItem(13, Icons.home_rounded,
-                          'Início • Rotas e Chegada'),
-                      _sideMenuItem(1, Icons.menu_book_rounded, 'Books'),
-                      _sideMenuItem(2, Icons.inventory_2_rounded, 'Rebolo'),
-                      _sideMenuItem(9, Icons.bar_chart_rounded, 'Estatísticas'),
-                      _sideMenuItem(8, Icons.layers_rounded, 'Capas'),
-                    ],
+                if (hasOpsSection)
+                  Theme(
+                    data: Theme.of(context)
+                        .copyWith(dividerColor: Colors.transparent),
+                    child: ExpansionTile(
+                      title: const Text('OPERAÇÕES E PRODUTOS',
+                          style: TextStyle(
+                              color: Color(0xFF90CAF9),
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold)),
+                      initiallyExpanded: true,
+                      iconColor: const Color(0xFF90CAF9),
+                      collapsedIconColor: const Color(0xFF90CAF9),
+                      children: [
+                        if (showSoloFichas)
+                          _sideMenuItem(17, Icons.sell_rounded,
+                              'Minhas Fichas & Vender'),
+                        if (features.rotasLotes)
+                          _sideMenuItem(13, Icons.home_rounded,
+                              'Início • Rotas e Chegada'),
+                        if (features.rotasLotes && features.estoqueVirgem)
+                          _sideMenuItem(1, Icons.menu_book_rounded, 'Books'),
+                        if (features.rotasLotes && features.rebolo)
+                          _sideMenuItem(2, Icons.inventory_2_rounded, 'Rebolo'),
+                        if (features.estatisticasBi)
+                          _sideMenuItem(9, Icons.bar_chart_rounded, 'Estatísticas'),
+                        if (features.estoqueCapas)
+                          _sideMenuItem(8, Icons.layers_rounded, 'Capas'),
+                        if (features.agendaLembretes && showSoloFichas)
+                          ListTile(
+                            leading: const Icon(Icons.calendar_month_rounded,
+                                color: Color(0xFF38BDF8)),
+                            title: const Text('Agenda e Lembretes',
+                                style: TextStyle(color: Colors.white)),
+                            onTap: () {
+                              if (_scaffoldKey.currentState?.isDrawerOpen == true) {
+                                Navigator.pop(context);
+                              }
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => const TelaAgenda(),
+                                ),
+                              );
+                            },
+                          ),
+                      ],
+                    ),
                   ),
-                ),
                 const Padding(
                     padding: EdgeInsets.symmetric(horizontal: 16),
                     child: Divider(color: Colors.white12, height: 1)),
@@ -1133,69 +1229,86 @@ class _AdminDashboardState extends State<AdminDashboard>
                             color: Color(0xFF90CAF9),
                             fontSize: 12,
                             fontWeight: FontWeight.bold)),
+                    initiallyExpanded: !hasOpsSection || showSoloFichas,
                     iconColor: const Color(0xFF90CAF9),
                     collapsedIconColor: const Color(0xFF90CAF9),
                     children: [
-                      _sideMenuItem(
-                          4, Icons.attach_money_rounded, 'Financeiro e Saúde'),
+                      if (features.saudeEmpresa)
+                        _sideMenuItem(
+                            4, Icons.attach_money_rounded, 'Financeiro e Saúde'),
                       _sideMenuItem(10, Icons.point_of_sale_rounded,
                           'Histórico de Vendas'),
-                      _sideMenuItem(14, Icons.qr_code_scanner_rounded,
-                          'Conferência de Vendas (QR)'),
-                      _sideMenuItem(12, Icons.credit_score_rounded,
-                          'Crediário e Cobranças'),
-                      ListTile(
-                        leading: const Icon(Icons.money_off,
-                            color: Color(0xFFE57373)),
-                        title: const Text('Despesas',
-                            style: TextStyle(color: Color(0xFFE57373))),
-                        onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                                builder: (_) => const CostEntryScreen())),
-                      ),
+                      if (features.conferenciaQrVenda)
+                        _sideMenuItem(14, Icons.qr_code_scanner_rounded,
+                            'Conferência de Vendas (QR)'),
+                      if (features.crediario)
+                        _sideMenuItem(
+                          12,
+                          Icons.credit_score_rounded,
+                          features.boletosAsaas
+                              ? 'Crediário e Boletos'
+                              : 'Crediário e Cobranças',
+                        ),
+                      if (features.custosViagem)
+                        ListTile(
+                          leading: const Icon(Icons.money_off,
+                              color: Color(0xFFE57373)),
+                          title: const Text('Despesas',
+                              style: TextStyle(color: Color(0xFFE57373))),
+                          onTap: () => Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                  builder: (_) => const CostEntryScreen())),
+                        ),
                     ],
                   ),
                 ),
-                const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 16),
-                    child: Divider(color: Colors.white12, height: 1)),
-                Theme(
-                  data: Theme.of(context)
-                      .copyWith(dividerColor: Colors.transparent),
-                  child: ExpansionTile(
-                    title: const Text('RH E LOGÍSTICA',
-                        style: TextStyle(
-                            color: Color(0xFF90CAF9),
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold)),
-                    iconColor: const Color(0xFF90CAF9),
-                    collapsedIconColor: const Color(0xFF90CAF9),
-                    children: [
-                      _sideMenuItem(
-                          5, Icons.people_alt_rounded, 'Funcionários'),
-                      _sideMenuItem(3, Icons.directions_car_rounded, 'Frota'),
-                      ListTile(
-                        leading: const Icon(Icons.tune_rounded,
-                            color: Color(0xFFA855F7)),
-                        title: const Text('Comissões & QR',
-                            style: TextStyle(color: Colors.white)),
-                        onTap: () {
-                          if (_scaffoldKey.currentState?.isDrawerOpen == true) {
-                            Navigator.pop(context);
-                          }
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) =>
-                                  const TelaConfigOperacionalEmpresa(),
-                            ),
-                          );
-                        },
-                      ),
-                    ],
+                if (hasRhSection) ...[
+                  const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 16),
+                      child: Divider(color: Colors.white12, height: 1)),
+                  Theme(
+                    data: Theme.of(context)
+                        .copyWith(dividerColor: Colors.transparent),
+                    child: ExpansionTile(
+                      title: const Text('RH E LOGÍSTICA',
+                          style: TextStyle(
+                              color: Color(0xFF90CAF9),
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold)),
+                      iconColor: const Color(0xFF90CAF9),
+                      collapsedIconColor: const Color(0xFF90CAF9),
+                      children: [
+                        if (features.funcionariosEquipes)
+                          _sideMenuItem(
+                              5, Icons.people_alt_rounded, 'Funcionários'),
+                        if (features.frotaVeiculos)
+                          _sideMenuItem(3, Icons.directions_car_rounded, 'Frota'),
+                        if (features.comissoes ||
+                            features.conferenciaQrVenda ||
+                            features.rebolo)
+                          ListTile(
+                            leading: const Icon(Icons.tune_rounded,
+                                color: Color(0xFFA855F7)),
+                            title: const Text('Comissões & QR',
+                                style: TextStyle(color: Colors.white)),
+                            onTap: () {
+                              if (_scaffoldKey.currentState?.isDrawerOpen == true) {
+                                Navigator.pop(context);
+                              }
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) =>
+                                      const TelaConfigOperacionalEmpresa(),
+                                ),
+                              );
+                            },
+                          ),
+                      ],
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ),
@@ -2133,8 +2246,13 @@ class _AdminDashboardState extends State<AdminDashboard>
   }
 
   Widget _buildBody() {
+    final features = context.watch<CompanyFeaturesProvider>().current;
+    final effectiveNavIndex = _isNavIndexAllowed(_navIndex, features)
+        ? _navIndex
+        : _defaultNavIndexFor(features);
+
     Widget tabWidget;
-    switch (_navIndex) {
+    switch (effectiveNavIndex) {
       case 0:
         tabWidget = const StateProspectsView();
         break;
@@ -2172,18 +2290,30 @@ class _AdminDashboardState extends State<AdminDashboard>
         break;
       case 13:
         tabWidget = VisaoRotasChegada(
-          onOpenFechamentos: () => setState(() => _navIndex = 7),
-          onOpenEventosIa: () => setState(() => _navIndex = 0),
-          onOpenCobrancasDia: () => setState(() {
-            _crediarioInitialFilter = 'DUE_TODAY';
-            _navIndex = 12;
-          }),
-          onOpenConferenciaDia: () => setState(() {
-            _conferenciaTodayOnly = true;
-            _navIndex = 14;
-          }),
-          onOpenValesFotografos: () => setState(() => _navIndex = 15),
-          onOpenValesVendedores: () => setState(() => _navIndex = 16),
+          onOpenFechamentos: features.fechamentoDiario
+              ? () => setState(() => _navIndex = 7)
+              : null,
+          onOpenEventosIa: features.radarEventosIa
+              ? () => setState(() => _navIndex = 0)
+              : null,
+          onOpenCobrancasDia: features.crediario
+              ? () => setState(() {
+                    _crediarioInitialFilter = 'DUE_TODAY';
+                    _navIndex = 12;
+                  })
+              : null,
+          onOpenConferenciaDia: features.conferenciaQrVenda
+              ? () => setState(() {
+                    _conferenciaTodayOnly = true;
+                    _navIndex = 14;
+                  })
+              : null,
+          onOpenValesFotografos: features.valesPendencias
+              ? () => setState(() => _navIndex = 15)
+              : null,
+          onOpenValesVendedores: features.valesPendencias
+              ? () => setState(() => _navIndex = 16)
+              : null,
         );
         break;
       case 14:
@@ -2197,25 +2327,37 @@ class _AdminDashboardState extends State<AdminDashboard>
       case 16:
         tabWidget = const TelaValesAdmin(profileRole: 'SELLER');
         break;
+      case 17:
+        tabWidget = VisaoFichasSoloAdmin(
+          onOpenCrediario: features.crediario
+              ? () => setState(() {
+                    _crediarioInitialFilter = null;
+                    _navIndex = 12;
+                  })
+              : null,
+          onOpenHistoricoVendas: () => setState(() => _navIndex = 10),
+          onOpenSaudeFinanceira: features.saudeEmpresa
+              ? () => setState(() => _navIndex = 4)
+              : null,
+        );
+        break;
       default:
-        tabWidget = VisaoRotasChegada(
-          onOpenFechamentos: () => setState(() => _navIndex = 7),
-          onOpenEventosIa: () => setState(() => _navIndex = 0),
-          onOpenCobrancasDia: () => setState(() {
-            _crediarioInitialFilter = 'DUE_TODAY';
-            _navIndex = 12;
-          }),
-          onOpenConferenciaDia: () => setState(() {
-            _conferenciaTodayOnly = true;
-            _navIndex = 14;
-          }),
-          onOpenValesFotografos: () => setState(() => _navIndex = 15),
-          onOpenValesVendedores: () => setState(() => _navIndex = 16),
+        tabWidget = VisaoFichasSoloAdmin(
+          onOpenCrediario: features.crediario
+              ? () => setState(() {
+                    _crediarioInitialFilter = null;
+                    _navIndex = 12;
+                  })
+              : null,
+          onOpenHistoricoVendas: () => setState(() => _navIndex = 10),
+          onOpenSaudeFinanceira: features.saudeEmpresa
+              ? () => setState(() => _navIndex = 4)
+              : null,
         );
     }
 
     return AdminErrorBoundary(
-      tabName: 'Aba $_navIndex',
+      tabName: 'Aba $effectiveNavIndex',
       onRetry: () => setState(() {}),
       child: tabWidget,
     );

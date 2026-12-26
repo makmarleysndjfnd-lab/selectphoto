@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../servicos/servico_api.dart';
+import '../provedores/provedor_funcionalidades_empresa.dart';
 import 'tela_integracoes_empresa.dart';
 
 class VisaoCrediarioAdmin extends StatefulWidget {
@@ -78,9 +79,10 @@ class _VisaoCrediarioAdminState extends State<VisaoCrediarioAdmin> with SingleTi
     _tabController = TabController(length: 3, vsync: this);
     _tabController.addListener(() {
       if (!_tabController.indexIsChanging) {
-        if (_tabController.index == 1) {
+        final f = CompanyFeaturesProvider.instance.current;
+        if (_tabController.index == 1 && f.comissoes) {
           _loadMonthlyClosings();
-        } else if (_tabController.index == 2) {
+        } else if (_tabController.index == 2 && f.serasa) {
           _loadSerasaAgreements();
         }
       }
@@ -131,14 +133,19 @@ class _VisaoCrediarioAdminState extends State<VisaoCrediarioAdmin> with SingleTi
         endDate: _effectiveEndDate?.toIso8601String(),
         context: 'CONTRACTS',
       );
-      final asaasConfigFuture = _api.getAsaasConfig();
-      final asaasAlertsFuture = _api.getAsaasDuplicateAlerts(status: 'PENDING');
+      final features = CompanyFeaturesProvider.instance.current;
+      final asaasConfigFuture = features.boletosAsaas
+          ? _api.getAsaasConfig().catchError((_) => <String, dynamic>{})
+          : Future.value(<String, dynamic>{});
+      final asaasAlertsFuture = features.boletosAsaas
+          ? _api.getAsaasDuplicateAlerts(status: 'PENDING').catchError((_) => <dynamic>[])
+          : Future.value(<dynamic>[]);
       final sellerPortfolioFuture = _selectedSellerId != null
           ? _api.getSellerCreditPortfolio(sellerId: _selectedSellerId)
           : Future.value(<String, dynamic>{});
-      final closingConfigFuture = _api
-          .getCreditClosingConfig()
-          .catchError((_) => <String, dynamic>{});
+      final closingConfigFuture = features.comissoes
+          ? _api.getCreditClosingConfig().catchError((_) => <String, dynamic>{})
+          : Future.value(<String, dynamic>{});
       final whatsappTplFuture = _api
           .getCompanyWhatsAppTemplates()
           .catchError((_) => <String, dynamic>{});
@@ -417,9 +424,57 @@ class _VisaoCrediarioAdminState extends State<VisaoCrediarioAdmin> with SingleTi
                         ),
                       ),
           ),
-          _buildMonthlyClosingsTab(),
-          _buildSerasaTab(),
+          CompanyFeaturesProvider.instance.current.comissoes
+              ? _buildMonthlyClosingsTab()
+              : _buildDisabledModulePlaceholder(
+                  'Fechamento Mensal de Comissões',
+                  'O módulo de Comissões de Equipe está desabilitado no plano desta empresa.',
+                ),
+          CompanyFeaturesProvider.instance.current.serasa
+              ? _buildSerasaTab()
+              : _buildDisabledModulePlaceholder(
+                  'Negativação Serasa (STJ)',
+                  'O módulo Serasa está desabilitado no plano desta empresa.',
+                ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildDisabledModulePlaceholder(String title, String message) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: const Color(0xFF160D24),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFF2D1B4E)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.lock_outline_rounded,
+                  color: Color(0xFFA855F7), size: 38),
+              const SizedBox(height: 10),
+              Text(
+                title,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12.5),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1639,62 +1694,68 @@ class _VisaoCrediarioAdminState extends State<VisaoCrediarioAdmin> with SingleTi
                     },
                   ),
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.sync_alt_rounded, size: 18),
-                    label: const Text('Renegociar'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFFF59E0B),
-                      side: const BorderSide(color: Color(0xFFF59E0B)),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      padding: const EdgeInsets.symmetric(vertical: 12),
+                if (CompanyFeaturesProvider.instance.current.renegociacao) ...[
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.sync_alt_rounded, size: 18),
+                      label: const Text('Renegociar'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFFF59E0B),
+                        side: const BorderSide(color: Color(0xFFF59E0B)),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      onPressed: () {
+                        Navigator.pop(context);
+                        _showRenegotiateDialog(a);
+                      },
                     ),
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _showRenegotiateDialog(a);
-                    },
                   ),
-                ),
+                ],
               ],
             ),
-            const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                icon: const Icon(Icons.account_balance_rounded, size: 18),
-                label: const Text('Emitir Cobranças no Asaas (Carnê/Boleto/Pix)'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFF38BDF8),
-                  side: const BorderSide(color: Color(0xFF38BDF8)),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  padding: const EdgeInsets.symmetric(vertical: 12),
+            if (CompanyFeaturesProvider.instance.current.boletosAsaas) ...[
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.account_balance_rounded, size: 18),
+                  label: const Text('Emitir Cobranças no Asaas (Carnê/Boleto/Pix)'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF38BDF8),
+                    side: const BorderSide(color: Color(0xFF38BDF8)),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  onPressed: () => _emitAsaasCharges(a['id']?.toString() ?? ''),
                 ),
-                onPressed: () => _emitAsaasCharges(a['id']?.toString() ?? ''),
               ),
-            ),
-            const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                icon: const Icon(Icons.gavel_rounded, size: 18, color: Color(0xFFA855F7)),
-                label: const Text(
-                  'Conferência e Negativação Serasa (Sandbox / STJ)',
-                  style: TextStyle(color: Color(0xFFA855F7), fontSize: 12, fontWeight: FontWeight.w600),
+            ],
+            if (CompanyFeaturesProvider.instance.current.serasa) ...[
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.gavel_rounded, size: 18, color: Color(0xFFA855F7)),
+                  label: const Text(
+                    'Conferência e Negativação Serasa (Sandbox / STJ)',
+                    style: TextStyle(color: Color(0xFFA855F7), fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: Color(0xFFA855F7)),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  onPressed: () {
+                    final agId = a['id']?.toString() ?? '';
+                    if (agId.isNotEmpty) {
+                      _showSerasaControlModal(agId);
+                    }
+                  },
                 ),
-                style: OutlinedButton.styleFrom(
-                  side: const BorderSide(color: Color(0xFFA855F7)),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                ),
-                onPressed: () {
-                  final agId = a['id']?.toString() ?? '';
-                  if (agId.isNotEmpty) {
-                    _showSerasaControlModal(agId);
-                  }
-                },
               ),
-            ),
+            ],
             const SizedBox(height: 10),
             SizedBox(
               width: double.infinity,

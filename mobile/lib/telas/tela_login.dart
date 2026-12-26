@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../config/app_config.dart';
 import '../servicos/servico_api.dart';
 import '../servicos/servico_sincronizacao.dart';
+import '../provedores/provedor_funcionalidades_empresa.dart';
 import 'tela_inicial.dart';
 import 'painel_proprietario_empresas.dart';
 import 'painel_admin.dart';
@@ -234,6 +235,7 @@ class _LoginScreenState extends State<LoginScreen>
 
       // Disponibiliza o token imediatamente em memória
       apiService.setToken(token.trim());
+      await CompanyFeaturesProvider.instance.applyFromPayload(response);
       final dynamicCompanyName =
           (user?['companyName'] ?? user?['companyTradeName'])?.toString();
       apiService.setCompanyDisplayName(dynamicCompanyName);

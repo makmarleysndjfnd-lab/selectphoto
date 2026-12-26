@@ -19,6 +19,7 @@ import 'tela_carteira_crediario_vendedor.dart';
 import 'tela_meus_vales.dart';
 import '../utils/lumora_theme.dart';
 import '../widgets/transfer_capas_dialog.dart';
+import '../provedores/provedor_funcionalidades_empresa.dart';
 
 double normalizeCommissionPercentage(dynamic rate, dynamic percentage) {
   final raw = rate is num
@@ -1096,116 +1097,108 @@ class _SellerDashboardState extends State<SellerDashboard>
   }
 
   Widget _buildTopQuickActionsBar() {
+    final features = context.watch<CompanyFeaturesProvider>().current;
+    final buttons = <Widget>[
+      if (features.crediario)
+        _buildTopActionButton(
+          icon: Icons.account_balance_wallet_rounded,
+          label: 'Meu\nCrediário',
+          accentColor: const Color(0xFF00E5FF),
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const TelaCarteiraCrediarioVendedor(),
+              ),
+            );
+          },
+        ),
+      if (features.agendaLembretes)
+        _buildTopActionButton(
+          icon: Icons.calendar_month_rounded,
+          label: 'Abrir\nAgenda',
+          accentColor: const Color(0xFF4FC3F7),
+          badgeCount: _personalAppointments.length,
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const TelaAgenda()),
+            ).then((_) => _fetchClients());
+          },
+        ),
+      if (features.estoqueCapas)
+        _buildTopActionButton(
+          icon: Icons.layers_rounded,
+          label: 'Transferir\nCapas',
+          accentColor: const Color(0xFFFFB74D),
+          onTap: () => showTransferCapasDialog(
+            context,
+            onTransferred: _fetchClients,
+          ),
+        ),
+      if (features.custosViagem)
+        _buildTopActionButton(
+          icon: Icons.receipt_long_rounded,
+          label: 'Lançar\nDespesa',
+          accentColor: const Color(0xFFA855F7),
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const CostEntryScreen()),
+            );
+          },
+        ),
+      _buildTopActionButton(
+        icon: Icons.qr_code_scanner_rounded,
+        label: 'Buscar\nFicha',
+        accentColor: const Color(0xFF29B6F6),
+        onTap: _showBuscaFichaModal,
+      ),
+      if (features.rotasLotes)
+        _buildTopActionButton(
+          icon: Icons.swap_horiz_rounded,
+          label: 'Distribuição\nVendedor',
+          accentColor: const Color(0xFFCE93D8),
+          onTap: _showDistribuicaoVendedorModal,
+        ),
+      if (features.valesPendencias)
+        _buildTopActionButton(
+          icon: Icons.account_balance_rounded,
+          label: 'Meus Vales /\nPendências',
+          accentColor: const Color(0xFF00E5FF),
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const TelaMeusVales()),
+            );
+          },
+        ),
+    ];
+
+    final rows = <Widget>[];
+    for (int i = 0; i < buttons.length; i += 2) {
+      if (rows.isNotEmpty) rows.add(const SizedBox(height: 8));
+      rows.add(
+        Row(
+          children: [
+            Expanded(child: buttons[i]),
+            if (i + 1 < buttons.length) ...[
+              const SizedBox(width: 8),
+              Expanded(child: buttons[i + 1]),
+            ],
+          ],
+        ),
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: _buildTopActionButton(
-                icon: Icons.account_balance_wallet_rounded,
-                label: 'Meu\nCrediário',
-                accentColor: const Color(0xFF00E5FF),
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => const TelaCarteiraCrediarioVendedor(),
-                    ),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: _buildTopActionButton(
-                icon: Icons.calendar_month_rounded,
-                label: 'Abrir\nAgenda',
-                accentColor: const Color(0xFF4FC3F7),
-                badgeCount: _personalAppointments.length,
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const TelaAgenda()),
-                  ).then((_) => _fetchClients());
-                },
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        // Dois botões quadrados logo abaixo de Meu Crediário e Abrir Agenda
-        Row(
-          children: [
-            Expanded(
-              child: _buildTopActionButton(
-                icon: Icons.layers_rounded,
-                label: 'Transferir\nCapas',
-                accentColor: const Color(0xFFFFB74D),
-                onTap: () => showTransferCapasDialog(
-                  context,
-                  onTransferred: _fetchClients,
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: _buildTopActionButton(
-                icon: Icons.receipt_long_rounded,
-                label: 'Lançar\nDespesa',
-                accentColor: const Color(0xFFA855F7),
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const CostEntryScreen()),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: _buildTopActionButton(
-                icon: Icons.qr_code_scanner_rounded,
-                label: 'Buscar\nFicha',
-                accentColor: const Color(0xFF29B6F6),
-                onTap: _showBuscaFichaModal,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: _buildTopActionButton(
-                icon: Icons.swap_horiz_rounded,
-                label: 'Distribuição\nVendedor',
-                accentColor: const Color(0xFFCE93D8),
-                onTap: _showDistribuicaoVendedorModal,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: _buildTopActionButton(
-                icon: Icons.account_balance_rounded,
-                label: 'Meus Vales /\nPendências',
-                accentColor: const Color(0xFF00E5FF),
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const TelaMeusVales()),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        _buildFixedBookExchangeButton(),
+        ...rows,
+        if (features.trocaBooks) ...[
+          const SizedBox(height: 10),
+          _buildFixedBookExchangeButton(),
+        ],
       ],
     );
   }
@@ -2698,46 +2691,48 @@ class _SellerDashboardState extends State<SellerDashboard>
           ],
         ],
 
-        const SizedBox(height: 16),
-        if (!_hideHistoryAfterCityClosing) ...[
-          _buildFechamentoDoDiaCard(),
+        if (CompanyFeaturesProvider.instance.current.fechamentoDiario) ...[
           const SizedBox(height: 16),
-        ] else ...[
-          Container(
-            width: double.infinity,
-            margin: const EdgeInsets.only(bottom: 16),
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: const Color(0xFF064E3B).withOpacity(0.35),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFF10B981).withOpacity(0.5)),
-            ),
-            child: const Row(
-              children: [
-                Icon(Icons.check_circle_rounded, color: Color(0xFF10B981), size: 20),
-                SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Fechamento de Cidade concluído. As fichas encerradas foram arquivadas.',
-                    style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+          if (!_hideHistoryAfterCityClosing) ...[
+            _buildFechamentoDoDiaCard(),
+            const SizedBox(height: 16),
+          ] else ...[
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 16),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFF064E3B).withOpacity(0.35),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF10B981).withOpacity(0.5)),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.check_circle_rounded, color: Color(0xFF10B981), size: 20),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Fechamento de Cidade concluído. As fichas encerradas foram arquivadas.',
+                      style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
+            ),
+          ],
+          LedButton.icon(
+            onPressed: () {
+              _showFechamentoCidadeDialog();
+            },
+            icon: const Icon(Icons.check_circle_outline, color: Colors.white),
+            label: const Text('Fechamento de Cidade', style: TextStyle(color: Colors.white)),
+            style: LedButton.styleFrom(
+              backgroundColor: const Color(0xFFCE93D8),
+              minimumSize: const Size(double.infinity, 45),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             ),
           ),
         ],
-        LedButton.icon(
-          onPressed: () {
-            _showFechamentoCidadeDialog();
-          },
-          icon: const Icon(Icons.check_circle_outline, color: Colors.white),
-          label: const Text('Fechamento de Cidade', style: TextStyle(color: Colors.white)),
-          style: LedButton.styleFrom(
-            backgroundColor: const Color(0xFFCE93D8),
-            minimumSize: const Size(double.infinity, 45),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-        ),
       ],
     );
   }

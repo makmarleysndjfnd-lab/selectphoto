@@ -20,6 +20,7 @@ import '../widgets/signature_collector_field.dart';
 import '../widgets/led_button.dart';
 import '../widgets/admin_ficha_actions.dart';
 import '../widgets/admin_sale_adjustment_modal.dart';
+import '../provedores/provedor_funcionalidades_empresa.dart';
 
 class SellerClientDetailScreen extends StatefulWidget {
   final Map<String, dynamic> clientData;
@@ -42,18 +43,28 @@ class _SellerClientDetailScreenState extends State<SellerClientDetailScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
   bool _isDetailsCollapsed = false;
-
-  final _tabs = const [
-    Tab(icon: Icon(Icons.attach_money_rounded), text: 'Venda'),
-    Tab(icon: Icon(Icons.cancel_rounded), text: 'Não Venda'),
-    Tab(icon: Icon(Icons.calendar_month_rounded), text: 'Agendar'),
-    Tab(icon: Icon(Icons.camera_alt_rounded), text: 'books'),
-  ];
+  late final List<String> _activeTabKeys;
+  late final List<Tab> _tabs;
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    final features = CompanyFeaturesProvider.instance.current;
+    _activeTabKeys = [
+      'SALE',
+      if (features.naoVenda) 'NON_SALE',
+      if (features.agendaLembretes) 'SCHEDULE',
+      'PHOTOS',
+    ];
+    _tabs = [
+      const Tab(icon: Icon(Icons.attach_money_rounded), text: 'Venda'),
+      if (features.naoVenda)
+        const Tab(icon: Icon(Icons.cancel_rounded), text: 'Não Venda'),
+      if (features.agendaLembretes)
+        const Tab(icon: Icon(Icons.calendar_month_rounded), text: 'Agendar'),
+      const Tab(icon: Icon(Icons.camera_alt_rounded), text: 'books'),
+    ];
+    _tabController = TabController(length: _tabs.length, vsync: this);
     _tabController.addListener(() {
       if (_tabController.indexIsChanging && !_isDetailsCollapsed) {
         setState(() => _isDetailsCollapsed = true);
@@ -866,16 +877,23 @@ class _SellerClientDetailScreenState extends State<SellerClientDetailScreen>
     return TabBarView(
       physics: const NeverScrollableScrollPhysics(),
       controller: _tabController,
-      children: [
-        _SaleTab(
-          client: client,
-          isAdmin: widget.isAdmin,
-          onSuccess: _showSuccess,
-        ),
-        _NonSaleTab(client: client, onSuccess: _showSuccess),
-        _ScheduleTab(client: client, onSuccess: _showSuccess),
-        _PhotosTab(clientId: client['id'], onSuccess: _showSuccess),
-      ],
+      children: _activeTabKeys.map((key) {
+        switch (key) {
+          case 'NON_SALE':
+            return _NonSaleTab(client: client, onSuccess: _showSuccess);
+          case 'SCHEDULE':
+            return _ScheduleTab(client: client, onSuccess: _showSuccess);
+          case 'PHOTOS':
+            return _PhotosTab(clientId: client['id'], onSuccess: _showSuccess);
+          case 'SALE':
+          default:
+            return _SaleTab(
+              client: client,
+              isAdmin: widget.isAdmin,
+              onSuccess: _showSuccess,
+            );
+        }
+      }).toList(),
     );
   }
 }
@@ -1025,6 +1043,22 @@ class _SaleTabState extends State<_SaleTab> {
   @override
   void initState() {
     super.initState();
+    final features = CompanyFeaturesProvider.instance.current;
+    if (!features.estoqueCapas) {
+      _selectedProducts.remove('Capa');
+    }
+    // Seleciona automaticamente a primeira forma de pagamento habilitada para a empresa
+    String? firstEnabled;
+    for (final k in _selectedPaymentMethods.keys) {
+      final enabled = features.isPaymentMethodEnabled(k);
+      _selectedPaymentMethods[k] = false;
+      if (enabled && firstEnabled == null) {
+        firstEnabled = k;
+      }
+    }
+    if (firstEnabled != null) {
+      _selectedPaymentMethods[firstEnabled] = true;
+    }
     final client = widget.client;
     _buyerNameController = TextEditingController(
         text: client['name']?.toString() ?? client['mainContact']?.toString() ?? '');
@@ -1440,7 +1474,9 @@ class _SaleTabState extends State<_SaleTab> {
       _valorVendaController.clear();
       _observacoesController.clear();
 
-      if (saleId != null && saleId.isNotEmpty) {
+      if (saleId != null &&
+          saleId.isNotEmpty &&
+          CompanyFeaturesProvider.instance.current.conferenciaQrVenda) {
         await _showBuyerConfirmationSheet(
           context,
           saleId,
@@ -1930,12 +1966,14 @@ class _SaleTabState extends State<_SaleTab> {
           const SizedBox(height: 16),
 
           // 4. Venda no Crediário
-          _buildCrediarioToggle(),
-          if (_isCrediario) ...[
+          if (CompanyFeaturesProvider.instance.current.crediario) ...[
+            _buildCrediarioToggle(),
+            if (_isCrediario) ...[
+              const SizedBox(height: 16),
+              _buildCrediarioDetailsSection(),
+            ],
             const SizedBox(height: 16),
-            _buildCrediarioDetailsSection(),
           ],
-          const SizedBox(height: 16),
 
           // 5. Observações
           TextField(
@@ -2186,78 +2224,96 @@ class _SaleTabState extends State<_SaleTab> {
             ],
           ),
           const SizedBox(height: 6),
-          Text(
-            _isCrediario
-                ? 'A entrada (mínimo R\$ 150,00) pode combinar dinheiro, Pix e cartões:'
-                : 'Selecione uma ou mais formas (ex: Dinheiro + Pix ou Cartão):',
-            style: TextStyle(
-                color: Colors.white.withOpacity(0.6), fontSize: 12),
-          ),
-          const SizedBox(height: 12),
-          ..._selectedPaymentMethods.keys.map((methodKey) {
-            final isSelected = _selectedPaymentMethods[methodKey] ?? false;
-            final label = _getMethodLabel(methodKey);
-            final icon = _getMethodIcon(methodKey);
-            final controller = _paymentAmountControllers[methodKey]!;
+          Builder(
+            builder: (context) {
+              final features = context.watch<CompanyFeaturesProvider>().current;
+              final allowedKeys = _selectedPaymentMethods.keys
+                  .where((k) => features.isPaymentMethodEnabled(k))
+                  .toList();
+              final allowMultiple = features.pagamentoMisto || _isCrediario;
 
-            return Container(
-              margin: const EdgeInsets.only(bottom: 10),
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: isSelected
-                    ? Colors.white.withOpacity(0.06)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: isSelected
-                      ? const Color(0xFF4FC3F7).withOpacity(0.4)
-                      : Colors.white10,
-                ),
-              ),
-              child: Column(
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Checkbox(
-                        value: isSelected,
-                        activeColor: const Color(0xFF4FC3F7),
-                        checkColor: Colors.black,
-                        onChanged: (val) {
-                          setState(() {
-                            final checked = val ?? false;
-                            _selectedPaymentMethods[methodKey] = checked;
-                            // Não preenche programaticamente com 150.00! Deixa vazio com hint orientativo.
-                          });
-                        },
-                      ),
-                      Icon(icon,
+                  Text(
+                    _isCrediario
+                        ? 'A entrada (mínimo R\$ 150,00) pode combinar as formas ativas:'
+                        : (allowMultiple
+                            ? 'Selecione uma ou mais formas habilitadas:'
+                            : 'Selecione a forma de pagamento habilitada:'),
+                    style: TextStyle(
+                        color: Colors.white.withOpacity(0.6), fontSize: 12),
+                  ),
+                  const SizedBox(height: 12),
+                  ...allowedKeys.map((methodKey) {
+                    final isSelected = _selectedPaymentMethods[methodKey] ?? false;
+                    final label = _getMethodLabel(methodKey);
+                    final icon = _getMethodIcon(methodKey);
+                    final controller = _paymentAmountControllers[methodKey]!;
+
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? Colors.white.withOpacity(0.06)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
                           color: isSelected
-                              ? const Color(0xFF4FC3F7)
-                              : Colors.white54,
-                          size: 20),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          label,
-                          style: TextStyle(
-                            color: isSelected ? Colors.white : Colors.white70,
-                            fontWeight: isSelected
-                                ? FontWeight.bold
-                                : FontWeight.normal,
-                            fontSize: 13,
-                          ),
+                              ? const Color(0xFF4FC3F7).withOpacity(0.4)
+                              : Colors.white10,
                         ),
                       ),
-                    ],
-                  ),
-                  if (isSelected) ...[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(40, 0, 10, 8),
-                      child: TextField(
-                        controller: controller,
-                        keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true),
+                      child: Column(
+                        children: [
+                          Row(
+                            children: [
+                              Checkbox(
+                                value: isSelected,
+                                activeColor: const Color(0xFF4FC3F7),
+                                checkColor: Colors.black,
+                                onChanged: (val) {
+                                  setState(() {
+                                    final checked = val ?? false;
+                                    if (!allowMultiple && checked) {
+                                      for (final k in _selectedPaymentMethods.keys) {
+                                        _selectedPaymentMethods[k] = k == methodKey;
+                                      }
+                                    } else {
+                                      _selectedPaymentMethods[methodKey] = checked;
+                                    }
+                                  });
+                                },
+                              ),
+                              Icon(icon,
+                                  color: isSelected
+                                      ? const Color(0xFF4FC3F7)
+                                      : Colors.white54,
+                                  size: 20),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  label,
+                                  style: TextStyle(
+                                    color: isSelected ? Colors.white : Colors.white70,
+                                    fontWeight: isSelected
+                                        ? FontWeight.bold
+                                        : FontWeight.normal,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (isSelected) ...[
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(40, 0, 10, 8),
+                              child: TextField(
+                                controller: controller,
+                                keyboardType: const TextInputType.numberWithOptions(
+                                    decimal: true),
                         style: const TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.bold,
@@ -2294,6 +2350,10 @@ class _SaleTabState extends State<_SaleTab> {
               ),
             );
           }),
+                ],
+              );
+            },
+          ),
           const Divider(color: Colors.white12, height: 16),
           // Resumo da Composição da Venda
           Container(

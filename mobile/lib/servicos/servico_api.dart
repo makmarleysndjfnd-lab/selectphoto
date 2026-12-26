@@ -93,6 +93,8 @@ class ApiService {
 
   static ApiService? _mockInstance;
   static void Function(String message)? onSessionReplacedByOtherDevice;
+  static void Function(Map<String, dynamic> payload)? onCompanyFeaturesUpdated;
+  static void Function()? onCompanyFeaturesCleared;
 
   @visibleForTesting
   static void setMockInstance(ApiService? mock) {
@@ -330,6 +332,7 @@ class ApiService {
         prefs.remove('company_name');
         prefs.remove('company_id');
       }).catchError((_) {});
+      onCompanyFeaturesCleared?.call();
     }
   }
 
@@ -339,13 +342,17 @@ class ApiService {
     try {
       final res = await _dio.get('/auth/session');
       if (res.statusCode == 200 && res.data is Map) {
+        final dataMap = Map<String, dynamic>.from(res.data as Map);
         final companyName =
-            (res.data['companyName'] ?? res.data['companyTradeName'])?.toString();
+            (dataMap['companyName'] ?? dataMap['companyTradeName'])?.toString();
         setCompanyDisplayName(companyName);
         if (companyDisplayName != null) {
           SharedPreferences.getInstance().then((prefs) {
             prefs.setString('company_name', companyDisplayName!);
           }).catchError((_) {});
+        }
+        if (!_isIsolatedSession) {
+          onCompanyFeaturesUpdated?.call(dataMap);
         }
       }
       return res.statusCode == 200;
@@ -360,9 +367,11 @@ class ApiService {
     try {
       final res = await _dio.get('/auth/session');
       if (res.statusCode == 200 && res.data is Map) {
+        final dataMap = Map<String, dynamic>.from(res.data as Map);
         final companyName =
-            (res.data['companyName'] ?? res.data['companyTradeName'])?.toString();
+            (dataMap['companyName'] ?? dataMap['companyTradeName'])?.toString();
         setCompanyDisplayName(companyName);
+        onCompanyFeaturesUpdated?.call(dataMap);
       }
     } catch (_) {
       // Se retornar 401 SESSION_REPLACED_BY_OTHER_DEVICE, o interceptor do Dio já dispara onSessionReplacedByOtherDevice
@@ -480,7 +489,11 @@ class ApiService {
         'password': password,
         if (deviceId != null) 'deviceId': deviceId,
       });
-      return response.data as Map<String, dynamic>;
+      final dataMap = Map<String, dynamic>.from(response.data as Map);
+      if (!_isIsolatedSession) {
+        onCompanyFeaturesUpdated?.call(dataMap);
+      }
+      return dataMap;
     } on DioException catch (e) {
       throw Exception(_extractError(e));
     }
@@ -3516,6 +3529,40 @@ class ApiService {
     try {
       final resp = await _dio.get('/owner/profile');
       return Map<String, dynamic>.from(resp.data);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  /// Etapa 59/60: Carrega catálogo canônico de módulos e presets para o SuperAdmin
+  Future<Map<String, dynamic>> getOwnerFeatureCatalog() async {
+    try {
+      final resp = await _dio.get('/owner/feature-catalog');
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  /// Etapa 59/60: Carrega as funcionalidades ativas da empresa autenticada
+  Future<Map<String, dynamic>> getCompanyFeatures() async {
+    try {
+      final resp = await _dio.get('/company/features');
+      final dataMap = Map<String, dynamic>.from(resp.data as Map);
+      if (!_isIsolatedSession) {
+        onCompanyFeaturesUpdated?.call(dataMap);
+      }
+      return dataMap;
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  /// Etapa 59/60: Cadastra ficha direta pronta para venda (Modo Solo / Admin sem lote)
+  Future<Map<String, dynamic>> createDirectClient(Map<String, dynamic> data) async {
+    try {
+      final resp = await _dio.post('/clients/direct', data: data);
+      return Map<String, dynamic>.from(resp.data as Map);
     } on DioException catch (e) {
       throw Exception(_extractError(e));
     }

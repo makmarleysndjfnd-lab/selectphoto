@@ -7,6 +7,7 @@ import 'servicos/servico_api.dart';
 import 'servicos/servico_sincronizacao.dart';
 import 'servicos/servico_notificacoes_agenda.dart';
 import 'provedores/provedor_configuracoes.dart';
+import 'provedores/provedor_funcionalidades_empresa.dart';
 import 'telas/tela_login.dart';
 import 'utils/lumora_theme.dart';
 
@@ -50,11 +51,21 @@ void main() async {
 
   final settingsProvider = SettingsProvider();
   await settingsProvider.ensureLoaded();
+  final companyFeaturesProvider = CompanyFeaturesProvider.instance;
+  await companyFeaturesProvider.ensureLoaded();
+
+  ApiService.onCompanyFeaturesUpdated = (payload) {
+    unawaited(companyFeaturesProvider.applyFromPayload(payload));
+  };
+  ApiService.onCompanyFeaturesCleared = () {
+    unawaited(companyFeaturesProvider.resetToFull());
+  };
 
   runApp(
     MultiProvider(
       providers: [
         ChangeNotifierProvider<SettingsProvider>.value(value: settingsProvider),
+        ChangeNotifierProvider<CompanyFeaturesProvider>.value(value: companyFeaturesProvider),
         ProxyProvider<SettingsProvider, ApiService>(
           update: (context, settings, previous) {
             final apiService = previous ?? ApiService();
