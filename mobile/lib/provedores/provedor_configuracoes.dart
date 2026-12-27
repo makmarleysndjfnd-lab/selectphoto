@@ -1,9 +1,10 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config/app_config.dart';
 
 class SettingsProvider with ChangeNotifier {
-  bool _isDarkMode = true;
+  ThemeMode _themeMode = ThemeMode.dark;
   String _serverUrl = AppConfig.serverUrl;
 
   // ROI Default Parameters
@@ -14,7 +15,18 @@ class SettingsProvider with ChangeNotifier {
   double _defaultTicket = 150.0;
   int _defaultFichasPerDay = 30;
 
-  bool get isDarkMode => _isDarkMode;
+  ThemeMode get themeMode => _themeMode;
+  bool get isDarkMode => _themeMode == ThemeMode.dark;
+  String get themeModeLabel {
+    switch (_themeMode) {
+      case ThemeMode.system:
+        return 'Automático (Sistema)';
+      case ThemeMode.light:
+        return 'Claro';
+      case ThemeMode.dark:
+        return 'Escuro';
+    }
+  }
   String get serverUrl => _serverUrl;
 
   double get hotelCostPerPersonDay => _hotelCostPerPersonDay;
@@ -38,7 +50,17 @@ class SettingsProvider with ChangeNotifier {
 
   Future<void> _loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
-    _isDarkMode = prefs.getBool('isDarkMode') ?? true;
+    final savedThemeMode = prefs.getString('themeMode');
+    if (savedThemeMode == 'system') {
+      _themeMode = ThemeMode.system;
+    } else if (savedThemeMode == 'light') {
+      _themeMode = ThemeMode.light;
+    } else if (savedThemeMode == 'dark') {
+      _themeMode = ThemeMode.dark;
+    } else {
+      final legacyDark = prefs.getBool('isDarkMode') ?? true;
+      _themeMode = legacyDark ? ThemeMode.dark : ThemeMode.light;
+    }
     
     // Limpeza mandatória de chave serverUrl legada em SharedPreferences em modo release
     if (kReleaseMode) {
@@ -69,11 +91,19 @@ class SettingsProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setDarkMode(bool value) async {
-    _isDarkMode = value;
+  Future<void> setThemeMode(ThemeMode mode) async {
+    _themeMode = mode;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('isDarkMode', value);
+    final raw = mode == ThemeMode.system
+        ? 'system'
+        : (mode == ThemeMode.light ? 'light' : 'dark');
+    await prefs.setString('themeMode', raw);
+    await prefs.setBool('isDarkMode', mode != ThemeMode.light);
     notifyListeners();
+  }
+
+  Future<void> setDarkMode(bool value) async {
+    await setThemeMode(value ? ThemeMode.dark : ThemeMode.light);
   }
 
   Future<void> setServerUrl(String url) async {

@@ -28,7 +28,6 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
   List<Map<String, dynamic>> _empresas = [];
   List<Map<String, dynamic>> _logsAuditoria = [];
   Map<String, dynamic>? _perfilProprietario;
-  String? _loggedCompanyId;
 
   String _filtroClassificacao = 'OPERATIONAL'; // 'OPERATIONAL', 'TEST_DEMO', 'ALL'
   String _filtroStatus = 'ALL';
@@ -67,19 +66,10 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
         limit: 50,
         excludeTestExamples: _ocultarTestesAuditoria,
       );
-      final prefs = await SharedPreferences.getInstance();
-      final resolvedOwnCompanyId =
-          (perfil['companyId'] ?? perfil['user']?['companyId'] ?? prefs.getString('company_id'))
-              ?.toString()
-              .trim();
 
       if (!mounted) return;
       setState(() {
         _perfilProprietario = perfil;
-        _loggedCompanyId =
-            (resolvedOwnCompanyId != null && resolvedOwnCompanyId.isNotEmpty)
-                ? resolvedOwnCompanyId
-                : null;
         _empresas = empresas;
         _logsAuditoria = logs;
       });
@@ -95,16 +85,6 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     } finally {
       if (mounted) setState(() => _carregando = false);
     }
-  }
-
-  bool _isOwnSuperAdminCompany(Map<String, dynamic> empresa) {
-    final compId = empresa['id']?.toString().trim() ?? '';
-    if (compId.isEmpty) return false;
-    if (empresa['isCurrentUserCompany'] == true || empresa['isOwnCompany'] == true) {
-      return true;
-    }
-    final ownId = _loggedCompanyId?.trim() ?? '';
-    return ownId.isNotEmpty && ownId == compId;
   }
 
   Future<bool> _garantirStepUpAuth(String acaoDescricao) async {
@@ -970,6 +950,11 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     final contatoTelefoneController = TextEditingController();
     final taxaInicialController = TextEditingController(text: '2.50');
     final justificativaController = TextEditingController(text: 'Contrato de adesão inicial');
+    final adminNameController = TextEditingController();
+    final adminCpfController = TextEditingController();
+    final adminEmailController = TextEditingController();
+    final adminPasswordController = TextEditingController();
+    bool obscureAdminPassword = true;
     String selectedCommercialStatus = 'ACTIVE';
     String selectedClassification = 'OPERATIONAL';
     String selectedPlanPreset = 'FULL';
@@ -985,6 +970,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 TextField(
                   controller: nomeController,
@@ -1083,6 +1069,105 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                   style: const TextStyle(color: Colors.white),
                   decoration: const InputDecoration(labelText: 'Justificativa Contratual / Aviso', labelStyle: TextStyle(color: Color(0xFF94A3B8))),
                 ),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0D0714),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFFA855F7).withOpacity(0.4),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(
+                            Icons.admin_panel_settings_rounded,
+                            color: Color(0xFFA855F7),
+                            size: 18,
+                          ),
+                          SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Administrador Inicial da Empresa',
+                              style: TextStyle(
+                                color: Color(0xFFD8B4FE),
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Defina nome, CPF/e-mail e senha de acesso do administrador (você poderá gerenciar ou adicionar outros depois).',
+                        style: TextStyle(
+                          color: Color(0xFF94A3B8),
+                          fontSize: 11,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: adminNameController,
+                        style: const TextStyle(color: Colors.white),
+                        decoration: const InputDecoration(
+                          labelText: 'Nome do Administrador',
+                          hintText: 'Ex: Maurício Silva',
+                          hintStyle: TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                          labelStyle: TextStyle(color: Color(0xFFD8B4FE)),
+                        ),
+                      ),
+                      TextField(
+                        controller: adminCpfController,
+                        keyboardType: TextInputType.number,
+                        style: const TextStyle(color: Colors.white),
+                        decoration: const InputDecoration(
+                          labelText: 'CPF do Administrador (Login)',
+                          hintText: 'Somente números (11 dígitos)',
+                          hintStyle: TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                          labelStyle: TextStyle(color: Color(0xFF94A3B8)),
+                        ),
+                      ),
+                      TextField(
+                        controller: adminEmailController,
+                        keyboardType: TextInputType.emailAddress,
+                        style: const TextStyle(color: Colors.white),
+                        decoration: const InputDecoration(
+                          labelText: 'E-mail de Login (Opcional)',
+                          hintText: 'admin@empresa.com',
+                          hintStyle: TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                          labelStyle: TextStyle(color: Color(0xFF94A3B8)),
+                        ),
+                      ),
+                      TextField(
+                        controller: adminPasswordController,
+                        obscureText: obscureAdminPassword,
+                        style: const TextStyle(color: Colors.white),
+                        decoration: InputDecoration(
+                          labelText: 'Senha Inicial (mín. 6 caracteres)',
+                          labelStyle: const TextStyle(color: Color(0xFF94A3B8)),
+                          suffixIcon: IconButton(
+                            icon: Icon(
+                              obscureAdminPassword
+                                  ? Icons.visibility_off_outlined
+                                  : Icons.visibility_outlined,
+                              color: const Color(0xFFD8B4FE),
+                              size: 18,
+                            ),
+                            onPressed: () => setDialogState(
+                              () => obscureAdminPassword = !obscureAdminPassword,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
                 CompanyFeaturesSummaryCard(
                   planPreset: selectedPlanPreset,
                   featureFlags: selectedFeatureFlags,
@@ -1120,18 +1205,64 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                   return;
                 }
 
+                final admName = adminNameController.text.trim();
+                final admCpfDigits = adminCpfController.text.replaceAll(RegExp(r'\D'), '');
+                final admEmail = adminEmailController.text.trim();
+                final admPass = adminPasswordController.text;
+                final wantsInitialAdmin = admName.isNotEmpty ||
+                    admCpfDigits.isNotEmpty ||
+                    admEmail.isNotEmpty ||
+                    admPass.isNotEmpty;
+
+                if (wantsInitialAdmin) {
+                  if (admName.isEmpty) {
+                    ScaffoldMessenger.of(this.context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Informe o Nome do Administrador inicial.'),
+                        backgroundColor: Colors.orangeAccent,
+                      ),
+                    );
+                    return;
+                  }
+                  if (admCpfDigits.length != 11) {
+                    ScaffoldMessenger.of(this.context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Informe um CPF válido (11 dígitos) para o Administrador inicial.'),
+                        backgroundColor: Colors.orangeAccent,
+                      ),
+                    );
+                    return;
+                  }
+                  if (admPass.trim().length < 6) {
+                    ScaffoldMessenger.of(this.context).showSnackBar(
+                      const SnackBar(
+                        content: Text('A senha inicial do Administrador deve ter no mínimo 6 caracteres.'),
+                        backgroundColor: Colors.orangeAccent,
+                      ),
+                    );
+                    return;
+                  }
+                }
+
                 final authed = await _garantirStepUpAuth('Cadastro de nova empresa contratante');
                 if (!authed || !mounted) return;
 
                 try {
                   final taxa = double.tryParse(taxaInicialController.text.replaceAll(',', '.')) ?? 2.5;
+                  final effectiveContactName = contatoNomeController.text.trim().isNotEmpty
+                      ? contatoNomeController.text.trim()
+                      : admName;
+                  final effectiveContactEmail = contatoEmailController.text.trim().isNotEmpty
+                      ? contatoEmailController.text.trim()
+                      : admEmail;
+
                   await _api.createOwnerCompany({
                     'name': nomeController.text.trim(),
                     'tradeName': fantasiaController.text.trim(),
                     'legalName': razaoController.text.trim(),
                     'cnpj': cnpjController.text.trim(),
-                    'adminContactName': contatoNomeController.text.trim(),
-                    'adminContactEmail': contatoEmailController.text.trim(),
+                    'adminContactName': effectiveContactName,
+                    'adminContactEmail': effectiveContactEmail,
                     'adminContactPhone': contatoTelefoneController.text.trim(),
                     'initialRatePercentage': taxa,
                     'platformFeePercent': taxa,
@@ -1141,13 +1272,24 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                     'initialRateReason': justificativaController.text.trim(),
                     'planPreset': selectedPlanPreset,
                     'featureFlags': selectedFeatureFlags,
+                    if (wantsInitialAdmin) 'adminName': admName,
+                    if (wantsInitialAdmin) 'adminCpf': admCpfDigits,
+                    if (wantsInitialAdmin && admEmail.isNotEmpty) 'adminEmail': admEmail,
+                    if (wantsInitialAdmin) 'adminPassword': admPass,
                   }, stepUpToken: _stepUpToken);
 
                   if (ctx.mounted) Navigator.of(ctx).pop();
                   _carregarDados();
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Empresa cadastrada com sucesso!'), backgroundColor: Colors.green),
+                      SnackBar(
+                        content: Text(
+                          wantsInitialAdmin
+                              ? 'Empresa e Administrador inicial cadastrados com sucesso!'
+                              : 'Empresa cadastrada com sucesso!',
+                        ),
+                        backgroundColor: Colors.green,
+                      ),
                     );
                   }
                 } catch (e) {
@@ -1288,6 +1430,31 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                       labelText: 'Motivo / Observação Comercial',
                       labelStyle: TextStyle(color: Color(0xFF94A3B8))),
                 ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: Color(0xFFA855F7)),
+                      foregroundColor: const Color(0xFFD8B4FE),
+                      backgroundColor: const Color(0xFF0D0714),
+                      padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    icon: const Icon(Icons.admin_panel_settings_rounded, size: 18),
+                    label: const Text(
+                      'Gerenciar Administradores (Nome, Login e Senha)',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _abrirModalAdministradoresEmpresa(empresa);
+                    },
+                  ),
+                ),
+                const SizedBox(height: 10),
                 CompanyFeaturesSummaryCard(
                   planPreset: selectedPlanPreset,
                   featureFlags: selectedFeatureFlags,
@@ -2048,9 +2215,14 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                     ),
                   ),
                 ),
-                InkWell(
-                  borderRadius: BorderRadius.circular(6),
-                  onTap: () => _abrirConfiguradorModulosDireto(empresa),
+              ],
+            ),
+            const SizedBox(height: 8),
+
+            // Botão explícito de Configuração de Módulos (Dark Purple) + Atalho de Admins
+            Row(
+              children: [
+                Expanded(
                   child: Builder(
                     builder: (_) {
                       final compFlags = _extractCompanyFlags(empresa);
@@ -2059,36 +2231,88 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                           ? empresa['planPreset'].toString()
                           : CompanyFeaturesEngine.deducePreset(compFlags);
                       final presetText = CompanyFeaturesEngine.presetLabelPtBr(preset);
-                      final isSolo = compFlags['funcionariosEquipes'] != true;
-                      final badgeColor = isSolo
-                          ? const Color(0xFF38BDF8)
-                          : (preset == 'FULL'
-                              ? const Color(0xFF10B981)
-                              : const Color(0xFFF59E0B));
-                      return Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: badgeColor.withOpacity(0.16),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: badgeColor.withOpacity(0.55)),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.tune_rounded, size: 11, color: badgeColor),
-                            const SizedBox(width: 4),
-                            Text(
-                              '$presetText · $enabledCount/32',
-                              style: TextStyle(
-                                color: badgeColor,
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
+                      return Material(
+                        color: const Color(0xFF24143A),
+                        borderRadius: BorderRadius.circular(10),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () => _abrirConfiguradorModulosDireto(empresa),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: const Color(0xFFA855F7).withOpacity(0.65),
                               ),
                             ),
-                          ],
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.tune_rounded,
+                                  size: 15,
+                                  color: Color(0xFFC084FC),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Configurar Módulos · $presetText ($enabledCount/32)',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Color(0xFFF3E8FF),
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                                const Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 16,
+                                  color: Color(0xFFC084FC),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       );
                     },
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Material(
+                  color: const Color(0xFF1F1233),
+                  borderRadius: BorderRadius.circular(10),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => _abrirModalAdministradoresEmpresa(empresa),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: const Color(0xFF38BDF8).withOpacity(0.55),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.admin_panel_settings_rounded,
+                            size: 15,
+                            color: Color(0xFF38BDF8),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            'Admins${empresa['adminsCount'] != null ? ' (${empresa['adminsCount']})' : ''}',
+                            style: const TextStyle(
+                              color: Color(0xFFBAE6FD),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -2102,7 +2326,9 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                 const SizedBox(width: 4),
                 Expanded(
                   child: Text(
-                    empresa['adminContactName'] ?? 'Contato não cadastrado',
+                    (empresa['primaryAdminName']?.toString().trim().isNotEmpty == true)
+                        ? 'Admin: ${empresa['primaryAdminName']}'
+                        : (empresa['adminContactName'] ?? 'Contato não cadastrado').toString(),
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11.5),
                   ),
@@ -2132,7 +2358,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
             ),
             const SizedBox(height: 10),
 
-            // Barra enxuta em 1 linha: Entrar Admin, APIs, Config, Mais
+            // Barra enxuta em 1 linha: Entrar Admin, APIs, Config, Excluir, Mais
             Row(
               children: [
                 Expanded(
@@ -2204,24 +2430,16 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                 ),
                 const SizedBox(width: 6),
                 IconButton(
-                  tooltip: _isOwnSuperAdminCompany(empresa)
-                      ? 'Empresa vinculada ao SuperAdmin logado (exclusão bloqueada)'
-                      : 'Excluir Empresa',
+                  tooltip: 'Excluir Empresa',
                   style: IconButton.styleFrom(
                     side: BorderSide(
-                      color: _isOwnSuperAdminCompany(empresa)
-                          ? const Color(0xFF334155)
-                          : const Color(0xFFEF4444).withOpacity(0.55),
+                      color: const Color(0xFFEF4444).withOpacity(0.55),
                     ),
-                    foregroundColor: _isOwnSuperAdminCompany(empresa)
-                        ? const Color(0xFF475569)
-                        : const Color(0xFFF87171),
+                    foregroundColor: const Color(0xFFF87171),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                   icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                  onPressed: _isOwnSuperAdminCompany(empresa)
-                      ? null
-                      : () => _confirmarExcluirEmpresaSuperAdmin(empresa),
+                  onPressed: () => _confirmarExcluirEmpresaSuperAdmin(empresa),
                 ),
                 const SizedBox(width: 6),
                 IconButton(
@@ -2370,6 +2588,13 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                   onTap: () => _abrirConfiguradorModulosDireto(empresa),
                 ),
                 buildOption(
+                  icon: Icons.admin_panel_settings_rounded,
+                  color: const Color(0xFF38BDF8),
+                  title: 'Administradores da Empresa',
+                  subtitle: 'Incluir, editar nome/CPF/e-mail/senha ou remover administradores',
+                  onTap: () => _abrirModalAdministradoresEmpresa(empresa),
+                ),
+                buildOption(
                   icon: Icons.percent_rounded,
                   color: const Color(0xFF38BDF8),
                   title: 'Ajustar Taxa Lumora',
@@ -2449,38 +2674,12 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                     subtitle: 'Remove definitivamente este registro TEST_DEMO e seus vínculos',
                     onTap: () => _confirmarExcluirEmpresaTeste(empresa),
                   ),
-                Builder(
-                  builder: (_) {
-                    final isOwnCompany = _isOwnSuperAdminCompany(empresa);
-                    return buildOption(
-                      icon: isOwnCompany
-                          ? Icons.lock_outline_rounded
-                          : Icons.delete_forever_rounded,
-                      color: isOwnCompany
-                          ? const Color(0xFF64748B)
-                          : const Color(0xFFEF4444),
-                      title: isOwnCompany
-                          ? 'Excluir Empresa (Bloqueada)'
-                          : 'Excluir Empresa',
-                      subtitle: isOwnCompany
-                          ? 'Empresa vinculada ao SuperAdmin logado não pode ser excluída'
-                          : 'Remove permanentemente esta empresa e todos os vínculos no servidor',
-                      onTap: () {
-                        if (isOwnCompany) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Não é possível excluir a própria empresa vinculada ao SuperAdmin logado.',
-                              ),
-                              backgroundColor: Colors.orangeAccent,
-                            ),
-                          );
-                          return;
-                        }
-                        _confirmarExcluirEmpresaSuperAdmin(empresa);
-                      },
-                    );
-                  },
+                buildOption(
+                  icon: Icons.delete_forever_rounded,
+                  color: const Color(0xFFEF4444),
+                  title: 'Excluir Empresa',
+                  subtitle: 'Remove permanentemente esta empresa e seus vínculos (conta SuperAdmin preservada)',
+                  onTap: () => _confirmarExcluirEmpresaSuperAdmin(empresa),
                 ),
               ],
             ),
@@ -2490,21 +2689,31 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     );
   }
 
+  Future<void> _abrirModalAdministradoresEmpresa(Map<String, dynamic> empresa) async {
+    final compId = empresa['id']?.toString().trim() ?? '';
+    if (compId.isEmpty) return;
+    final compTitle = (empresa['tradeName']?.toString().trim().isNotEmpty == true)
+        ? empresa['tradeName'].toString().trim()
+        : (empresa['name']?.toString().trim() ?? 'Empresa');
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _CompanyAdminsSheet(
+        api: _api,
+        companyId: compId,
+        companyTitle: compTitle,
+        onChanged: () {
+          if (mounted) _carregarDados();
+        },
+      ),
+    );
+  }
+
   Future<void> _confirmarExcluirEmpresaSuperAdmin(Map<String, dynamic> empresa) async {
     final compId = empresa['id']?.toString().trim() ?? '';
     if (compId.isEmpty) return;
-
-    if (_isOwnSuperAdminCompany(empresa)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Não é possível excluir a própria empresa vinculada ao SuperAdmin logado.',
-          ),
-          backgroundColor: Colors.orangeAccent,
-        ),
-      );
-      return;
-    }
 
     final rawName = (empresa['name'] ?? '').toString().trim();
     final tradeName = (empresa['tradeName'] ?? '').toString().trim();
@@ -3179,7 +3388,7 @@ class _DeleteCompanyConfirmDialogState extends State<_DeleteCompanyConfirmDialog
                 ),
               ),
               child: Text(
-                'Atenção: esta ação é permanente e apaga usuários, fichas, lotes, vendas e registros vinculados exclusivamente à empresa "${widget.companyDisplayName}".',
+                'Atenção: esta ação é permanente e apaga usuários, fichas, lotes, vendas e registros vinculados exclusivamente à empresa "${widget.companyDisplayName}". A sua conta SuperAdmin permanece 100% preservada.',
                 style: const TextStyle(
                   color: Color(0xFFFCA5A5),
                   fontSize: 12.5,
@@ -3260,6 +3469,601 @@ class _DeleteCompanyConfirmDialogState extends State<_DeleteCompanyConfirmDialog
           ),
         ),
       ],
+    );
+  }
+}
+
+class _CompanyAdminsSheet extends StatefulWidget {
+  final ApiService api;
+  final String companyId;
+  final String companyTitle;
+  final VoidCallback onChanged;
+
+  const _CompanyAdminsSheet({
+    required this.api,
+    required this.companyId,
+    required this.companyTitle,
+    required this.onChanged,
+  });
+
+  @override
+  State<_CompanyAdminsSheet> createState() => _CompanyAdminsSheetState();
+}
+
+class _CompanyAdminsSheetState extends State<_CompanyAdminsSheet> {
+  bool _loading = true;
+  String? _error;
+  List<Map<String, dynamic>> _admins = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAdmins();
+  }
+
+  Future<void> _loadAdmins() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final resp = await widget.api.getCompanyAdmins(widget.companyId);
+      final rawList = resp['admins'];
+      final list = rawList is List
+          ? rawList.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+          : <Map<String, dynamic>>[];
+      if (!mounted) return;
+      setState(() {
+        _admins = list;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString().replaceFirst('Exception: ', '');
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _openAdminForm({Map<String, dynamic>? existing}) async {
+    final isEdit = existing != null;
+    final nameCtrl = TextEditingController(text: existing?['name']?.toString() ?? '');
+    final cpfCtrl = TextEditingController(text: existing?['cpf']?.toString() ?? '');
+    final emailCtrl = TextEditingController(text: existing?['email']?.toString() ?? '');
+    final passwordCtrl = TextEditingController();
+    bool obscure = true;
+    bool isActive = existing?['isActive'] != false;
+    bool saving = false;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF160D24),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: const Color(0xFFA855F7).withOpacity(0.45)),
+          ),
+          title: Row(
+            children: [
+              Icon(
+                isEdit ? Icons.edit_rounded : Icons.person_add_alt_1_rounded,
+                color: const Color(0xFFA855F7),
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  isEdit ? 'Editar Administrador' : 'Novo Administrador',
+                  style: const TextStyle(color: Colors.white, fontSize: 16),
+                ),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  enabled: !saving,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(
+                    labelText: 'Nome de Exibição *',
+                    labelStyle: TextStyle(color: Color(0xFFD8B4FE)),
+                  ),
+                ),
+                TextField(
+                  controller: cpfCtrl,
+                  enabled: !saving,
+                  keyboardType: TextInputType.number,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(
+                    labelText: 'CPF (Login) *',
+                    hintText: 'Somente números (11 dígitos)',
+                    hintStyle: TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                    labelStyle: TextStyle(color: Color(0xFF94A3B8)),
+                  ),
+                ),
+                TextField(
+                  controller: emailCtrl,
+                  enabled: !saving,
+                  keyboardType: TextInputType.emailAddress,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(
+                    labelText: 'E-mail de Login (Opcional)',
+                    labelStyle: TextStyle(color: Color(0xFF94A3B8)),
+                  ),
+                ),
+                TextField(
+                  controller: passwordCtrl,
+                  enabled: !saving,
+                  obscureText: obscure,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: InputDecoration(
+                    labelText: isEdit
+                        ? 'Nova Senha (deixe vazio p/ manter)'
+                        : 'Senha Inicial (mín. 6 caracteres) *',
+                    labelStyle: const TextStyle(color: Color(0xFF94A3B8)),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        obscure ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                        color: const Color(0xFFD8B4FE),
+                        size: 18,
+                      ),
+                      onPressed: () => setDialogState(() => obscure = !obscure),
+                    ),
+                  ),
+                ),
+                if (isEdit) ...[
+                  const SizedBox(height: 10),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    activeColor: const Color(0xFF10B981),
+                    title: const Text(
+                      'Acesso Ativo',
+                      style: TextStyle(color: Colors.white, fontSize: 13.5),
+                    ),
+                    subtitle: Text(
+                      isActive
+                          ? 'Administrador pode fazer login normalmente'
+                          : 'Acesso suspenso',
+                      style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11.5),
+                    ),
+                    value: isActive,
+                    onChanged: saving
+                        ? null
+                        : (v) => setDialogState(() => isActive = v),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.of(dCtx).pop(false),
+              child: const Text('Cancelar', style: TextStyle(color: Color(0xFF94A3B8))),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFA855F7),
+                foregroundColor: Colors.white,
+              ),
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final name = nameCtrl.text.trim();
+                      final cpfDigits = cpfCtrl.text.replaceAll(RegExp(r'\D'), '');
+                      final email = emailCtrl.text.trim();
+                      final password = passwordCtrl.text;
+
+                      if (name.isEmpty) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Informe o nome do administrador.'),
+                            backgroundColor: Colors.orangeAccent,
+                          ),
+                        );
+                        return;
+                      }
+                      if (cpfDigits.length != 11) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Informe um CPF válido (11 dígitos).'),
+                            backgroundColor: Colors.orangeAccent,
+                          ),
+                        );
+                        return;
+                      }
+                      if (!isEdit && password.trim().length < 6) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('A senha deve ter no mínimo 6 caracteres.'),
+                            backgroundColor: Colors.orangeAccent,
+                          ),
+                        );
+                        return;
+                      }
+                      if (isEdit && password.isNotEmpty && password.trim().length < 6) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('A nova senha deve ter no mínimo 6 caracteres.'),
+                            backgroundColor: Colors.orangeAccent,
+                          ),
+                        );
+                        return;
+                      }
+
+                      setDialogState(() => saving = true);
+                      try {
+                        if (isEdit) {
+                          final payload = <String, dynamic>{
+                            'name': name,
+                            'cpf': cpfDigits,
+                            'email': email.isEmpty ? null : email,
+                            'isActive': isActive,
+                            if (password.trim().isNotEmpty) 'password': password,
+                          };
+                          await widget.api.updateCompanyAdmin(
+                            widget.companyId,
+                            existing['id'].toString(),
+                            payload,
+                          );
+                        } else {
+                          final payload = <String, dynamic>{
+                            'name': name,
+                            'cpf': cpfDigits,
+                            if (email.isNotEmpty) 'email': email,
+                            'password': password,
+                          };
+                          await widget.api.createCompanyAdmin(
+                            widget.companyId,
+                            payload,
+                          );
+                        }
+                        if (dCtx.mounted) Navigator.of(dCtx).pop(true);
+                      } catch (e) {
+                        setDialogState(() => saving = false);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(e.toString().replaceFirst('Exception: ', '')),
+                              backgroundColor: Colors.redAccent,
+                            ),
+                          );
+                        }
+                      }
+                    },
+              child: Text(saving ? 'Salvando...' : (isEdit ? 'Salvar' : 'Criar Admin')),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (saved == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isEdit
+                ? 'Administrador atualizado com sucesso!'
+                : 'Administrador criado com sucesso!',
+          ),
+          backgroundColor: const Color(0xFF10B981),
+        ),
+      );
+      widget.onChanged();
+      await _loadAdmins();
+    }
+  }
+
+  Future<void> _deleteAdmin(Map<String, dynamic> admin) async {
+    final adminId = admin['id']?.toString() ?? '';
+    final adminName = (admin['name'] ?? 'Administrador').toString();
+    if (adminId.isEmpty) return;
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        backgroundColor: const Color(0xFF160D24),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: Colors.redAccent.withOpacity(0.5)),
+        ),
+        title: const Text(
+          'Remover Administrador',
+          style: TextStyle(color: Colors.white, fontSize: 16),
+        ),
+        content: Text(
+          'Deseja excluir o administrador "$adminName"?\n\nSe houver histórico financeiro ou auditoria vinculado a este usuário, ele será desativado de forma segura.',
+          style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(false),
+            child: const Text('Cancelar', style: TextStyle(color: Color(0xFF94A3B8))),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dCtx).pop(true),
+            child: const Text('Confirmar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true || !mounted) return;
+    try {
+      final resp = await widget.api.deleteCompanyAdmin(widget.companyId, adminId);
+      final msg = resp['message']?.toString().trim();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            (msg != null && msg.isNotEmpty)
+                ? msg
+                : 'Administrador removido com sucesso.',
+          ),
+          backgroundColor: const Color(0xFF10B981),
+        ),
+      );
+      widget.onChanged();
+      await _loadAdmins();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final maxH = MediaQuery.of(context).size.height * 0.82;
+    return Container(
+      constraints: BoxConstraints(maxHeight: maxH),
+      decoration: const BoxDecoration(
+        color: Color(0xFF160D24),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        border: Border(top: BorderSide(color: Color(0xFFA855F7), width: 1.5)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.admin_panel_settings_rounded,
+                    color: Color(0xFFA855F7),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Administradores da Empresa',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        Text(
+                          widget.companyTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Color(0xFFD8B4FE),
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFA855F7),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: () => _openAdminForm(),
+                    icon: const Icon(Icons.add_rounded, size: 16),
+                    label: const Text(
+                      'Novo Admin',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(color: Color(0xFF2A1B3D), height: 1),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.all(32),
+                child: CircularProgressIndicator(color: Color(0xFFA855F7)),
+              )
+            else if (_error != null)
+              Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  children: [
+                    Text(
+                      _error!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.redAccent),
+                    ),
+                    const SizedBox(height: 10),
+                    OutlinedButton(
+                      onPressed: _loadAdmins,
+                      child: const Text('Tentar novamente'),
+                    ),
+                  ],
+                ),
+              )
+            else if (_admins.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  children: [
+                    const Icon(
+                      Icons.person_off_outlined,
+                      color: Color(0xFF64748B),
+                      size: 36,
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Nenhum administrador cadastrado para esta empresa.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+                    ),
+                    const SizedBox(height: 12),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFA855F7),
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: () => _openAdminForm(),
+                      icon: const Icon(Icons.person_add_alt_1_rounded, size: 16),
+                      label: const Text('Cadastrar Primeiro Admin'),
+                    ),
+                  ],
+                ),
+              )
+            else
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.all(14),
+                  itemCount: _admins.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 10),
+                  itemBuilder: (_, idx) {
+                    final adm = _admins[idx];
+                    final isActive = adm['isActive'] != false;
+                    final email = (adm['email'] ?? '').toString().trim();
+                    final cpf = (adm['cpf'] ?? '').toString().trim();
+                    return Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0D0714),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: isActive
+                              ? const Color(0xFFA855F7).withOpacity(0.35)
+                              : const Color(0xFF475569),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 18,
+                            backgroundColor: isActive
+                                ? const Color(0xFFA855F7).withOpacity(0.22)
+                                : const Color(0xFF334155),
+                            child: Icon(
+                              Icons.person_rounded,
+                              size: 18,
+                              color: isActive
+                                  ? const Color(0xFFD8B4FE)
+                                  : const Color(0xFF94A3B8),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        (adm['name'] ?? 'Sem nome').toString(),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 13.5,
+                                        ),
+                                      ),
+                                    ),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: isActive
+                                            ? const Color(0xFF10B981).withOpacity(0.18)
+                                            : const Color(0xFFEF4444).withOpacity(0.18),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        isActive ? 'Ativo' : 'Inativo',
+                                        style: TextStyle(
+                                          color: isActive
+                                              ? const Color(0xFF34D399)
+                                              : const Color(0xFFF87171),
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  'CPF: ${cpf.isNotEmpty ? cpf : '—'}${email.isNotEmpty ? ' · $email' : ''}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Color(0xFF94A3B8),
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Editar administrador',
+                            icon: const Icon(
+                              Icons.edit_rounded,
+                              size: 18,
+                              color: Color(0xFFD8B4FE),
+                            ),
+                            onPressed: () => _openAdminForm(existing: adm),
+                          ),
+                          IconButton(
+                            tooltip: 'Excluir ou desativar administrador',
+                            icon: const Icon(
+                              Icons.delete_outline_rounded,
+                              size: 18,
+                              color: Color(0xFFF87171),
+                            ),
+                            onPressed: () => _deleteAdmin(adm),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

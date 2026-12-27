@@ -848,68 +848,6 @@ class _AdminDashboardState extends State<AdminDashboard>
     );
   }
 
-  Future<void> _showEditProfileDialog() async {
-    final controller = TextEditingController(text: _userName);
-    await showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          backgroundColor: const Color(0xFF1E1E2C),
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: const Text('Alterar Nome de Exibição',
-              style: TextStyle(color: Colors.white)),
-          content: TextField(
-            controller: controller,
-            style: const TextStyle(color: Colors.white),
-            decoration: InputDecoration(
-              labelText: 'Seu Nome',
-              labelStyle: const TextStyle(color: Colors.white70),
-              filled: true,
-              fillColor: Colors.white10,
-              border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide.none),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancelar',
-                  style: TextStyle(color: Colors.white54)),
-            ),
-            LedButton(
-              onPressed: () async {
-                final newName = controller.text.trim();
-                if (newName.isNotEmpty) {
-                  final prefs = await SharedPreferences.getInstance();
-                  await prefs.setString('user_name', newName);
-                  try {
-                    await ApiService().updateProfileName(newName);
-                  } catch (e) {
-                    if (kDebugMode) {
-                      debugPrint('Error saving profile name to backend: $e');
-                    }
-                  }
-                  if (mounted) {
-                    setState(() => _userName = newName);
-                    Navigator.pop(context);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                          content: Text('Nome atualizado com sucesso!'),
-                          backgroundColor: Colors.green),
-                    );
-                  }
-                }
-              },
-              child: const Text('Salvar'),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
   Future<void> _loadUserData() async {
     final name = await UIHelpers.getUserName();
     final quote = await ApiService().getDailyQuote();
@@ -2131,48 +2069,36 @@ class _AdminDashboardState extends State<AdminDashboard>
                     ],
                   ),
                   const SizedBox(width: 8),
-                  // Centro: Boas vindas com nome ampliado + subtítulo + versículo
+                  // Centro: Boas vindas com nome ampliado + subtítulo
                   Expanded(
-                    child: InkWell(
-                      onTap: _showEditProfileDialog,
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            vertical: 2, horizontal: 4),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    '$_greeting, $_userName',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 17,
-                                      fontWeight: FontWeight.bold,
-                                      letterSpacing: 0.2,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                                const Icon(Icons.edit,
-                                    color: Colors.white54, size: 14),
-                              ],
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          vertical: 2, horizontal: 4),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '$_greeting, $_userName',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 17,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.2,
                             ),
-                            const SizedBox(height: 2),
-                            const Text(
-                              'Painel Administrativo',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: Color(0xFF90CAF9),
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
+                          ),
+                          const SizedBox(height: 2),
+                          const Text(
+                            'Painel Administrativo',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Color(0xFF90CAF9),
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
                             ),
                             const SizedBox(height: 2),
                             Text(
@@ -2188,7 +2114,6 @@ class _AdminDashboardState extends State<AdminDashboard>
                           ],
                         ),
                       ),
-                    ),
                   ),
                   const SizedBox(width: 4),
                   // Direita: Notificação (topo) + Configuração (baixo)

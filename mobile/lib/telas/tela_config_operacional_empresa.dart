@@ -75,6 +75,7 @@ class _TelaConfigOperacionalEmpresaState
       TextEditingController(text: '30');
 
   // Bloco 3: Lotes e Devolução
+  bool _batchReturnAlertEnabled = true;
   final TextEditingController _maxBatchReturnDaysCtrl =
       TextEditingController(text: '15');
   final TextEditingController _maxSimultaneousBooksCtrl =
@@ -223,8 +224,13 @@ class _TelaConfigOperacionalEmpresaState
     _creditSerasaDaysCtrl.text =
         (data['creditDaysToSerasaEligible'] ?? '30').toString();
 
+    final rawMaxBatch = data['maxBatchReturnDays'];
+    final parsedMaxBatch =
+        rawMaxBatch != null ? int.tryParse(rawMaxBatch.toString()) : null;
     _maxBatchReturnDaysCtrl.text =
-        (data['maxBatchReturnDays'] ?? '15').toString();
+        (parsedMaxBatch != null && parsedMaxBatch > 0)
+            ? parsedMaxBatch.toString()
+            : '';
     final maxSim =
         int.tryParse((data['maxSimultaneousBooksPerSeller'] ?? '').toString());
     _maxSimultaneousBooksCtrl.text =
@@ -258,6 +264,8 @@ class _TelaConfigOperacionalEmpresaState
         _discountPolicyMode = 'SILENT_AUDIT_ALERT';
       }
       _companyLogoUrl = data['companyLogoUrl']?.toString();
+      _batchReturnAlertEnabled = data['batchReturnAlertEnabled'] != false &&
+          (parsedMaxBatch != null && parsedMaxBatch > 0);
       _qrShowLogo = data['qrShowLogo'] != false;
       _qrShowTradeName = data['qrShowTradeName'] != false;
       _qrShowSacContact = data['qrShowSacContact'] != false;
@@ -340,7 +348,29 @@ class _TelaConfigOperacionalEmpresaState
         double.tryParse(_creditFineCtrl.text.trim().replaceAll(',', '.'));
     final colDays = int.tryParse(_creditCollectionDaysCtrl.text.trim());
     final serasaDays = int.tryParse(_creditSerasaDaysCtrl.text.trim());
-    final batchDays = int.tryParse(_maxBatchReturnDaysCtrl.text.trim());
+    final rawBatchDays = _maxBatchReturnDaysCtrl.text.trim();
+    int? batchDays;
+    bool effectiveBatchAlertEnabled = _batchReturnAlertEnabled;
+    if (effectiveBatchAlertEnabled) {
+      if (rawBatchDays.isEmpty) {
+        effectiveBatchAlertEnabled = false;
+        batchDays = null;
+      } else {
+        batchDays = int.tryParse(rawBatchDays);
+        if (batchDays == null || batchDays < 1 || batchDays > 365) {
+          _showMsg(
+            'Prazo de alerta do lote deve estar entre 1 e 365 dias (ou deixe vazio para sem limite).',
+            isError: true,
+          );
+          return;
+        }
+      }
+    } else {
+      batchDays = rawBatchDays.isEmpty ? null : int.tryParse(rawBatchDays);
+      if (batchDays != null && (batchDays < 1 || batchDays > 365)) {
+        batchDays = null;
+      }
+    }
 
     if (virginCompany == null ||
         virginCompany < 0 ||
@@ -413,10 +443,7 @@ class _TelaConfigOperacionalEmpresaState
         colDays > 365 ||
         serasaDays == null ||
         serasaDays < 1 ||
-        serasaDays > 365 ||
-        batchDays == null ||
-        batchDays < 1 ||
-        batchDays > 365) {
+        serasaDays > 365) {
       _showMsg('Prazos em dias devem estar entre 1 e 365.', isError: true);
       return;
     }
@@ -455,7 +482,8 @@ class _TelaConfigOperacionalEmpresaState
         'creditLateFinePercent': finePct,
         'creditDaysToCollectionQueue': colDays,
         'creditDaysToSerasaEligible': serasaDays,
-        'maxBatchReturnDays': batchDays,
+        'batchReturnAlertEnabled': effectiveBatchAlertEnabled,
+        'maxBatchReturnDays': effectiveBatchAlertEnabled ? batchDays : null,
         'maxSimultaneousBooksPerSeller': maxSimultaneous,
         'whatsappCreditCollectionTemplate': _waCreditCtrl.text.trim(),
         'whatsappAdvanceNoticeTemplate': _waAdvanceCtrl.text.trim(),
@@ -1231,19 +1259,87 @@ class _TelaConfigOperacionalEmpresaState
                       subtitle:
                           'Prazo de retorno (alerta vermelho) e limite de books com vendedor.',
                       child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          _darkField(
-                            controller: _maxBatchReturnDaysCtrl,
-                            label:
-                                'Prazo máximo em dias para alerta vermelho no lote',
-                            suffixText: 'dias',
-                            keyboardType: TextInputType.number,
+                          Container(
+                            decoration: BoxDecoration(
+                              color: _bg,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: _batchReturnAlertEnabled
+                                    ? _accent.withOpacity(0.45)
+                                    : Colors.white12,
+                              ),
+                            ),
+                            child: SwitchListTile(
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 2,
+                              ),
+                              activeColor: _accent,
+                              title: const Text(
+                                'Ativar alerta vermelho por prazo no lote',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              subtitle: Text(
+                                _batchReturnAlertEnabled
+                                    ? 'Lotes que excederem o prazo recebem destaque em vermelho.'
+                                    : 'Desativado — lotes operam sem limite de dias em campo.',
+                                style: const TextStyle(
+                                  color: Colors.white60,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                              value: _batchReturnAlertEnabled,
+                              onChanged: (val) {
+                                setState(() {
+                                  _batchReturnAlertEnabled = val;
+                                  if (!val) {
+                                    _maxBatchReturnDaysCtrl.clear();
+                                  } else if (_maxBatchReturnDaysCtrl.text
+                                      .trim()
+                                      .isEmpty) {
+                                    _maxBatchReturnDaysCtrl.text = '15';
+                                  }
+                                });
+                              },
+                            ),
                           ),
-                          const SizedBox(height: 12),
+                          if (_batchReturnAlertEnabled) ...[
+                            const SizedBox(height: 12),
+                            const Text(
+                              'Prazo máximo em dias para alerta vermelho no lote',
+                              style: TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            _darkField(
+                              controller: _maxBatchReturnDaysCtrl,
+                              label: 'Ex: 15 (vazio = desativar limite)',
+                              suffixText: 'dias',
+                              keyboardType: TextInputType.number,
+                            ),
+                          ],
+                          const SizedBox(height: 14),
+                          const Text(
+                            'Limite simultâneo de books por vendedor (vazio = sem limite)',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
                           _darkField(
                             controller: _maxSimultaneousBooksCtrl,
-                            label:
-                                'Limite simultâneo de books por vendedor (vazio = sem limite)',
+                            label: 'Ex: 20 (ou deixe vazio)',
                             keyboardType: TextInputType.number,
                           ),
                         ],

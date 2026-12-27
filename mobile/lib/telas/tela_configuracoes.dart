@@ -576,30 +576,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             const SizedBox(height: 12),
 
-            // 4. Modo Escuro / Modo Claro
-            LedCard(
-              color: palette.accent,
-              child: ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: palette.surfaceAlt,
-                  child: Icon(
-                    settings.isDarkMode ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
-                    color: palette.accent,
-                  ),
-                ),
-                title: Text(settings.isDarkMode ? 'Modo Escuro' : 'Modo Claro',
-                    style: TextStyle(color: palette.textPrimary, fontWeight: FontWeight.bold)),
-                subtitle: Text(
-                  settings.isDarkMode ? 'Tema escuro ativado' : 'Tema claro ativado',
-                  style: TextStyle(color: palette.textSecondary, fontSize: 12),
-                ),
-                trailing: Switch(
-                  value: settings.isDarkMode,
-                  onChanged: (val) => settings.setDarkMode(val),
-                  activeColor: palette.accent,
-                ),
-              ),
-            ),
+            // 4. Tema do Aplicativo (Sistema / Claro / Escuro)
+            _buildThemeModeCard(settings, palette),
             const SizedBox(height: 12),
 
             // 5. Configurar Impressora Bluetooth
@@ -725,31 +703,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          // Theme Settings
-          LedCard(
-            color: palette.accent,
-            child: ListTile(
-              leading: Icon(
-                settings.isDarkMode ? Icons.dark_mode : Icons.light_mode,
-                color: palette.accent,
-              ),
-              title: Text(
-                settings.isDarkMode ? 'Modo Escuro' : 'Modo Claro',
-                style: TextStyle(color: palette.textPrimary, fontWeight: FontWeight.bold),
-              ),
-              subtitle: Text(
-                settings.isDarkMode
-                    ? 'Alternar para tema claro de alta legibilidade'
-                    : 'Tema claro ativado (toque para voltar ao escuro)',
-                style: TextStyle(color: palette.textSecondary, fontSize: 12),
-              ),
-              trailing: Switch(
-                value: settings.isDarkMode,
-                onChanged: (val) => settings.setDarkMode(val),
-                activeColor: palette.accent,
-              ),
-            ),
-          ),
+          // Theme Settings (Sistema / Claro / Escuro)
+          _buildThemeModeCard(settings, palette),
           const SizedBox(height: 16),
 
           // Server URL Settings (Apenas em ambiente de desenvolvimento / debug)
@@ -1379,6 +1334,144 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildThemeModeCard(SettingsProvider settings, LumoraPalette palette) {
+    final current = settings.themeMode;
+    IconData leadingIcon;
+    if (current == ThemeMode.system) {
+      leadingIcon = Icons.brightness_auto_rounded;
+    } else if (current == ThemeMode.light) {
+      leadingIcon = Icons.light_mode_rounded;
+    } else {
+      leadingIcon = Icons.dark_mode_rounded;
+    }
+
+    return LedCard(
+      color: palette.accent,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                CircleAvatar(
+                  backgroundColor: palette.surfaceAlt,
+                  child: Icon(leadingIcon, color: palette.accent),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Tema do Aplicativo',
+                        style: TextStyle(
+                          color: palette.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Atual: ${settings.themeModeLabel}',
+                        style: TextStyle(
+                          color: palette.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                _themeOptionButton(
+                  label: 'Sistema',
+                  icon: Icons.brightness_auto_rounded,
+                  selected: current == ThemeMode.system,
+                  palette: palette,
+                  onTap: () => settings.setThemeMode(ThemeMode.system),
+                ),
+                const SizedBox(width: 8),
+                _themeOptionButton(
+                  label: 'Claro',
+                  icon: Icons.light_mode_rounded,
+                  selected: current == ThemeMode.light,
+                  palette: palette,
+                  onTap: () => settings.setThemeMode(ThemeMode.light),
+                ),
+                const SizedBox(width: 8),
+                _themeOptionButton(
+                  label: 'Escuro',
+                  icon: Icons.dark_mode_rounded,
+                  selected: current == ThemeMode.dark,
+                  palette: palette,
+                  onTap: () => settings.setThemeMode(ThemeMode.dark),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _themeOptionButton({
+    required String label,
+    required IconData icon,
+    required bool selected,
+    required LumoraPalette palette,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
+          decoration: BoxDecoration(
+            color: selected
+                ? palette.accent.withOpacity(0.18)
+                : palette.surfaceAlt.withOpacity(0.6),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: selected
+                  ? palette.accent
+                  : palette.textSecondary.withOpacity(0.25),
+              width: selected ? 1.5 : 1,
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 16,
+                color: selected ? palette.accent : palette.textSecondary,
+              ),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: selected ? palette.textPrimary : palette.textSecondary,
+                    fontSize: 12,
+                    fontWeight: selected ? FontWeight.bold : FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

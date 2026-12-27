@@ -260,7 +260,9 @@ class _VisaoRotasChegadaState extends State<VisaoRotasChegada>
           'inStock': inStock,
           'distributed': distributed,
           'daysOpen': b['daysOpen'] ?? 0,
-          'maxBatchReturnDays': b['maxBatchReturnDays'] ?? 15,
+          'batchReturnAlertEnabled': b['batchReturnAlertEnabled'] != false &&
+              b['maxBatchReturnDays'] != null,
+          'maxBatchReturnDays': b['maxBatchReturnDays'],
           'isOverdueReturn': b['isOverdueReturn'] == true,
           'overdueReturnDays': b['overdueReturnDays'] ?? 0,
           'cities': cities,
@@ -1484,10 +1486,15 @@ class _VisaoRotasChegadaState extends State<VisaoRotasChegada>
     final List<String> cities = List<String>.from(data['cities'] ?? []);
     final List<Map<String, dynamic>> assignedSellers =
         List<Map<String, dynamic>>.from(data['assignedSellers'] ?? []);
-    final bool isOverdueReturn = data['isOverdueReturn'] == true;
+    final bool batchAlertEnabled = data['batchReturnAlertEnabled'] != false &&
+        data['maxBatchReturnDays'] != null;
+    final int? maxBatchReturnDays = data['maxBatchReturnDays'] != null
+        ? int.tryParse(data['maxBatchReturnDays'].toString())
+        : null;
+    final bool isOverdueReturn = batchAlertEnabled &&
+        maxBatchReturnDays != null &&
+        data['isOverdueReturn'] == true;
     final int daysOpen = int.tryParse((data['daysOpen'] ?? 0).toString()) ?? 0;
-    final int maxBatchReturnDays =
-        int.tryParse((data['maxBatchReturnDays'] ?? 15).toString()) ?? 15;
 
     // Formatar cidades
     String cityIndicator;

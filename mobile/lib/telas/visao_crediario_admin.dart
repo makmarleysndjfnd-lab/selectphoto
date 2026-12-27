@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../servicos/servico_api.dart';
+import '../utils/whatsapp_launcher.dart';
 import '../provedores/provedor_funcionalidades_empresa.dart';
 import 'tela_integracoes_empresa.dart';
 
@@ -4561,18 +4562,13 @@ class _VisaoCrediarioAdminState extends State<VisaoCrediarioAdmin> with SingleTi
                 );
                 return;
               }
-              final fullNum = raw.startsWith('55') ? raw : '55$raw';
-              final encodedMsg = Uri.encodeComponent(messageController.text);
-              final uri = Uri.parse('https://wa.me/$fullNum?text=$encodedMsg');
-              if (await canLaunchUrl(uri)) {
-                await launchUrl(uri, mode: LaunchMode.externalApplication);
-                if (mounted) Navigator.pop(ctx);
-              } else {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Não foi possível abrir o WhatsApp no aparelho.'), backgroundColor: Colors.red),
-                  );
-                }
+              final opened = await WhatsAppLauncher.open(
+                context: context,
+                phone: raw,
+                text: messageController.text,
+              );
+              if (opened && mounted) {
+                Navigator.pop(ctx);
               }
             },
           ),

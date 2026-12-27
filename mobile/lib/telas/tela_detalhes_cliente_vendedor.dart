@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:convert';
 import '../utils/ui_helpers.dart';
+import '../utils/whatsapp_launcher.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -341,23 +342,10 @@ class _SellerClientDetailScreenState extends State<SellerClientDetailScreen>
                         client['phone1'].toString().isNotEmpty)
                       GestureDetector(
                         onTap: () async {
-                          final num = client['phone1']
-                              .toString()
-                              .replaceAll(RegExp(r'\D'), '');
-                          final fullNum = num.startsWith('55') ? num : '55$num';
-                          final uri = Uri.parse('https://wa.me/$fullNum');
-                          if (await canLaunchUrl(uri)) {
-                            await launchUrl(uri,
-                                mode: LaunchMode.externalApplication);
-                          } else {
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                      content: Text(
-                                          'Não foi possível abrir o WhatsApp'),
-                                      backgroundColor: Colors.red));
-                            }
-                          }
+                          await WhatsAppLauncher.open(
+                            context: context,
+                            phone: client['phone1']?.toString(),
+                          );
                         },
                         child: Container(
                           color: Colors.transparent,
@@ -371,24 +359,10 @@ class _SellerClientDetailScreenState extends State<SellerClientDetailScreen>
                         client['phone2'].toString().isNotEmpty)
                       GestureDetector(
                         onTap: () async {
-                          final num = client['phone2']
-                              .toString()
-                              .replaceAll(RegExp(r'\D'), '');
-                          final fullNum =
-                              num.startsWith('55') ? num : '55$num';
-                          final uri = Uri.parse('https://wa.me/$fullNum');
-                          if (await canLaunchUrl(uri)) {
-                            await launchUrl(uri,
-                                mode: LaunchMode.externalApplication);
-                          } else {
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                      content: Text(
-                                          'Não foi possível abrir o WhatsApp'),
-                                      backgroundColor: Colors.red));
-                            }
-                          }
+                          await WhatsAppLauncher.open(
+                            context: context,
+                            phone: client['phone2']?.toString(),
+                          );
                         },
                         child: Container(
                           color: Colors.transparent,
@@ -3634,22 +3608,11 @@ class _SaleTabState extends State<_SaleTab> {
                                     : 'Olá! Confira e confirme as condições da sua compra ($companyDisplayName)';
                                 final shareText =
                                     '$baseMsg pelo link seguro: $confirmationUrl';
-                                final waUri = Uri.parse(
-                                    'whatsapp://send?text=${Uri.encodeComponent(shareText)}');
-                                if (await canLaunchUrl(waUri)) {
-                                  await launchUrl(waUri);
-                                } else {
-                                  Clipboard.setData(ClipboardData(text: shareText));
-                                  if (context.mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text(
-                                            'Texto copiado! Envie ao cliente pelo seu app de mensagens.'),
-                                        backgroundColor: Color(0xFF38BDF8),
-                                      ),
-                                    );
-                                  }
-                                }
+                                await WhatsAppLauncher.open(
+                                  context: context,
+                                  text: shareText,
+                                  copyTextOnFail: true,
+                                );
                               },
                               icon: const Icon(Icons.share_rounded,
                                   color: Color(0xFF00E5FF), size: 16),

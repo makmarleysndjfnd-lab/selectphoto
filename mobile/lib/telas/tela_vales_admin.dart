@@ -3,8 +3,8 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../servicos/servico_api.dart';
+import '../utils/whatsapp_launcher.dart';
 import '../widgets/authenticated_image.dart';
 import '../widgets/fullscreen_signature_screen.dart';
 import '../widgets/admin_ficha_actions.dart';
@@ -1090,16 +1090,12 @@ class _TelaExtratoValeAdminState extends State<TelaExtratoValeAdmin> {
           'Chave Pix da Empresa${pixType.isNotEmpty ? ' ($pixType)' : ''}: *$pixKey*');
     }
 
-    final encoded = Uri.encodeComponent(buf.toString());
-    final String phonePrefix = rawPhone.length >= 10
-        ? (rawPhone.startsWith('55') ? rawPhone : '55$rawPhone')
-        : '';
-    final uri = Uri.parse(
-      phonePrefix.isNotEmpty
-          ? 'https://wa.me/$phonePrefix?text=$encoded'
-          : 'https://wa.me/?text=$encoded',
+    await WhatsAppLauncher.open(
+      context: context,
+      phone: rawPhone.length >= 10 ? rawPhone : null,
+      text: buf.toString(),
+      copyTextOnFail: true,
     );
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
   @override

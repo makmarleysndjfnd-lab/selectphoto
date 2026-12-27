@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
 import '../config/app_config.dart';
 import '../servicos/servico_api.dart';
+import '../servicos/servico_cofre_login.dart';
 import '../servicos/servico_sincronizacao.dart';
 import '../provedores/provedor_funcionalidades_empresa.dart';
 import 'tela_inicial.dart';
@@ -36,6 +37,9 @@ class _LoginScreenState extends State<LoginScreen>
     with TickerProviderStateMixin {
   final _cpfController = TextEditingController();
   final _passwordController = TextEditingController();
+  final _loginVault = LoginVaultService();
+  List<SavedLoginAccount> _savedAccounts = [];
+  bool _rememberAccount = true;
   bool _isLoading = false;
   bool _obscurePassword = true;
 
@@ -77,9 +81,31 @@ class _LoginScreenState extends State<LoginScreen>
     _logoAnimController.repeat(); // Loop the rotation
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadSavedAccounts();
       _checkAutoLogin();
       _checkForUpdates();
     });
+  }
+
+  Future<void> _loadSavedAccounts() async {
+    final items = await _loginVault.loadAccounts();
+    if (!mounted) return;
+    setState(() {
+      _savedAccounts = items;
+    });
+  }
+
+  void _applySavedAccount(SavedLoginAccount account) {
+    setState(() {
+      _cpfController.text = account.identifier;
+      _passwordController.text = account.password;
+      _rememberAccount = true;
+    });
+  }
+
+  Future<void> _removeSavedAccount(SavedLoginAccount account) async {
+    await _loginVault.removeAccount(account.identifier);
+    await _loadSavedAccounts();
   }
 
   Future<void> _checkAutoLogin() async {
@@ -210,7 +236,7 @@ class _LoginScreenState extends State<LoginScreen>
     final password = _passwordController.text.trim();
 
     if (cpf.isEmpty || password.isEmpty) {
-      _showError('Preencha CPF e senha.');
+      _showError('Preencha CPF ou e-mail e senha.');
       return;
     }
 
@@ -231,6 +257,18 @@ class _LoginScreenState extends State<LoginScreen>
 
       if (token == null || token.trim().isEmpty) {
         throw Exception('Token não retornado pelo servidor.');
+      }
+
+      // Sinaliza ao Android/Google Autofill para oferecer salvar/atualizar credencial
+      TextInput.finishAutofillContext(shouldSave: true);
+
+      if (_rememberAccount) {
+        await _loginVault.saveAccount(
+          identifier: cpf,
+          password: password,
+          displayName: user?['name']?.toString(),
+          role: role,
+        );
       }
 
       // Disponibiliza o token imediatamente em memória
@@ -418,62 +456,192 @@ class _LoginScreenState extends State<LoginScreen>
                               color: Colors.white.withOpacity(0.12),
                               width: 1),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _buildField(
-                              controller: _cpfController,
-                              label: 'CPF',
-                              icon: Icons.person_outline,
-                              keyboardType: TextInputType.number,
-                              inputFormatters: [
-                                FilteringTextInputFormatter.digitsOnly,
-                                LengthLimitingTextInputFormatter(11),
+                        child: AutofillGroup(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (_savedAccounts.isNotEmpty) ...[
+                                Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.key_rounded,
+                                      size: 15,
+                                      color: Color(0xFF90CAF9),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    const Text(
+                                      'Contas salvas neste aparelho',
+                                      style: TextStyle(
+                                        color: Color(0xFF90CAF9),
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: _savedAccounts.map((acc) {
+                                    final title = acc.displayName.isNotEmpty
+                                        ? acc.displayName
+                                        : LoginVaultService.maskIdentifier(
+                                            acc.identifier);
+                                    final roleBadge =
+                                        LoginVaultService.formatRoleLabel(
+                                            acc.role);
+                                    return InputChip(
+                                      backgroundColor:
+                                          Colors.white.withOpacity(0.10),
+                                      side: BorderSide(
+                                        color: const Color(0xFF4FC3F7)
+                                            .withOpacity(0.35),
+                                      ),
+                                      avatar: const CircleAvatar(
+                                        backgroundColor: Color(0xFF0288D1),
+                                        child: Icon(
+                                          Icons.person,
+                                          size: 14,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      label: Text(
+                                        '$title · $roleBadge',
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      deleteIcon: const Icon(
+                                        Icons.close_rounded,
+                                        size: 16,
+                                        color: Colors.white70,
+                                      ),
+                                      onPressed: _isLoading
+                                          ? null
+                                          : () => _applySavedAccount(acc),
+                                      onDeleted: _isLoading
+                                          ? null
+                                          : () => _removeSavedAccount(acc),
+                                    );
+                                  }).toList(),
+                                ),
+                                const SizedBox(height: 16),
                               ],
-                              maxLength: 11,
-                            ),
-                            const SizedBox(height: 16),
-                            _buildField(
-                              controller: _passwordController,
-                              label: 'Senha',
-                              icon: Icons.lock_outline_rounded,
-                              obscure: _obscurePassword,
-                              suffixIcon: IconButton(
-                                icon: Icon(
-                                  _obscurePassword
-                                      ? Icons.visibility_off_outlined
-                                      : Icons.visibility_outlined,
-                                  color: const Color(0xFF90CAF9),
-                                  size: 20,
-                                ),
-                                onPressed: () => setState(() =>
-                                    _obscurePassword = !_obscurePassword),
+                              _buildField(
+                                controller: _cpfController,
+                                label: 'CPF ou E-mail',
+                                icon: Icons.person_outline,
+                                keyboardType: TextInputType.emailAddress,
+                                autofillHints: const [
+                                  AutofillHints.username,
+                                  AutofillHints.email,
+                                ],
+                                textInputAction: TextInputAction.next,
                               ),
-                            ),
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: TextButton(
-                                onPressed: _isLoading ? null : _abrirRecuperacao,
-                                child: const Text(
-                                  'Esqueci minha senha',
-                                  style: TextStyle(color: Color(0xFF90CAF9)),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            _buildLoginButton(),
-                            const SizedBox(height: 16),
-                            const Center(
-                              child: Text(
-                                'v${AppConfig.fullVersion}',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.white38,
-                                  letterSpacing: 0.8,
+                              const SizedBox(height: 16),
+                              _buildField(
+                                controller: _passwordController,
+                                label: 'Senha',
+                                icon: Icons.lock_outline_rounded,
+                                obscure: _obscurePassword,
+                                autofillHints: const [AutofillHints.password],
+                                textInputAction: TextInputAction.done,
+                                onSubmitted: (_) {
+                                  if (!_isLoading) _login();
+                                },
+                                suffixIcon: IconButton(
+                                  icon: Icon(
+                                    _obscurePassword
+                                        ? Icons.visibility_off_outlined
+                                        : Icons.visibility_outlined,
+                                    color: const Color(0xFF90CAF9),
+                                    size: 20,
+                                  ),
+                                  onPressed: () => setState(() =>
+                                      _obscurePassword = !_obscurePassword),
                                 ),
                               ),
-                            ),
-                          ],
+                              const SizedBox(height: 6),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(8),
+                                      onTap: _isLoading
+                                          ? null
+                                          : () => setState(() =>
+                                              _rememberAccount =
+                                                  !_rememberAccount),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                            vertical: 6),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            SizedBox(
+                                              width: 22,
+                                              height: 22,
+                                              child: Checkbox(
+                                                value: _rememberAccount,
+                                                activeColor:
+                                                    const Color(0xFF4FC3F7),
+                                                checkColor:
+                                                    const Color(0xFF0D1B2A),
+                                                side: const BorderSide(
+                                                    color: Color(0xFF90CAF9)),
+                                                onChanged: _isLoading
+                                                    ? null
+                                                    : (v) => setState(() =>
+                                                        _rememberAccount =
+                                                            v ?? true),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            const Flexible(
+                                              child: Text(
+                                                'Salvar acesso seguro',
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: Colors.white70,
+                                                  fontSize: 12,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed:
+                                        _isLoading ? null : _abrirRecuperacao,
+                                    child: const Text(
+                                      'Esqueci minha senha',
+                                      style:
+                                          TextStyle(color: Color(0xFF90CAF9)),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              _buildLoginButton(),
+                              const SizedBox(height: 16),
+                              const Center(
+                                child: Text(
+                                  'v${AppConfig.fullVersion}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.white38,
+                                    letterSpacing: 0.8,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
 
@@ -497,6 +665,9 @@ class _LoginScreenState extends State<LoginScreen>
     Widget? suffixIcon,
     List<TextInputFormatter>? inputFormatters,
     int? maxLength,
+    Iterable<String>? autofillHints,
+    TextInputAction? textInputAction,
+    ValueChanged<String>? onSubmitted,
   }) {
     return TextField(
       controller: controller,
@@ -504,6 +675,11 @@ class _LoginScreenState extends State<LoginScreen>
       keyboardType: keyboardType,
       inputFormatters: inputFormatters,
       maxLength: maxLength,
+      autofillHints: autofillHints,
+      textInputAction: textInputAction,
+      onSubmitted: onSubmitted,
+      enableSuggestions: !obscure,
+      autocorrect: false,
       style: const TextStyle(color: Colors.white),
       decoration: InputDecoration(
         labelText: label,

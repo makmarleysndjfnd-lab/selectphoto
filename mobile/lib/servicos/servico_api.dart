@@ -3684,6 +3684,95 @@ class ApiService {
     }
   }
 
+  /// Etapa 66/67: Listar administradores (COMPANY_ADMIN/ADMIN) de uma empresa via SuperAdmin
+  Future<Map<String, dynamic>> getCompanyAdmins(String companyId) async {
+    try {
+      final resp = await _dio.get('/superadmin/companies/$companyId/admins');
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      final backendMsg = data is Map
+          ? (data['error'] ?? data['message'])?.toString().trim()
+          : null;
+      if (backendMsg != null && backendMsg.isNotEmpty) {
+        throw Exception(backendMsg);
+      }
+      throw Exception(_extractError(e));
+    }
+  }
+
+  /// Etapa 66/67: Criar administrador de uma empresa via SuperAdmin
+  Future<Map<String, dynamic>> createCompanyAdmin(
+    String companyId,
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final resp = await _dio.post(
+        '/superadmin/companies/$companyId/admins',
+        data: payload,
+      );
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      final backendMsg = data is Map
+          ? (data['error'] ?? data['message'])?.toString().trim()
+          : null;
+      if (backendMsg != null && backendMsg.isNotEmpty) {
+        throw Exception(backendMsg);
+      }
+      throw Exception(_extractError(e));
+    }
+  }
+
+  /// Etapa 66/67: Atualizar nome, CPF, e-mail, senha ou status de administrador via SuperAdmin
+  Future<Map<String, dynamic>> updateCompanyAdmin(
+    String companyId,
+    String userId,
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final resp = await _dio.put(
+        '/superadmin/companies/$companyId/admins/$userId',
+        data: payload,
+      );
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      final backendMsg = data is Map
+          ? (data['error'] ?? data['message'])?.toString().trim()
+          : null;
+      if (backendMsg != null && backendMsg.isNotEmpty) {
+        throw Exception(backendMsg);
+      }
+      throw Exception(_extractError(e));
+    }
+  }
+
+  /// Etapa 66/67: Excluir ou desativar administrador de empresa via SuperAdmin
+  Future<Map<String, dynamic>> deleteCompanyAdmin(
+    String companyId,
+    String userId,
+  ) async {
+    try {
+      final resp = await _dio.delete(
+        '/superadmin/companies/$companyId/admins/$userId',
+      );
+      if (resp.data is Map) {
+        return Map<String, dynamic>.from(resp.data as Map);
+      }
+      return {'success': true};
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      final backendMsg = data is Map
+          ? (data['error'] ?? data['message'])?.toString().trim()
+          : null;
+      if (backendMsg != null && backendMsg.isNotEmpty) {
+        throw Exception(backendMsg);
+      }
+      throw Exception(_extractError(e));
+    }
+  }
+
   Future<Map<String, dynamic>> getSuperAdminCompanyIntegrations(String companyId) async {
     try {
       final resp = await _dio.get('/superadmin/companies/$companyId/integrations');

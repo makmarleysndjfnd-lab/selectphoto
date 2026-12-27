@@ -27,7 +27,7 @@ void main() async {
   try {
     await Firebase.initializeApp();
     FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
-    
+
     // Request permission
     final messaging = FirebaseMessaging.instance;
     await messaging.requestPermission(
@@ -65,7 +65,8 @@ void main() async {
     MultiProvider(
       providers: [
         ChangeNotifierProvider<SettingsProvider>.value(value: settingsProvider),
-        ChangeNotifierProvider<CompanyFeaturesProvider>.value(value: companyFeaturesProvider),
+        ChangeNotifierProvider<CompanyFeaturesProvider>.value(
+            value: companyFeaturesProvider),
         ProxyProvider<SettingsProvider, ApiService>(
           update: (context, settings, previous) {
             final apiService = previous ?? ApiService();
@@ -75,7 +76,8 @@ void main() async {
         ),
         ChangeNotifierProxyProvider<ApiService, SyncService>(
           create: (context) => SyncService(context.read<ApiService>()),
-          update: (context, apiService, previous) => previous ?? SyncService(apiService),
+          update: (context, apiService, previous) =>
+              previous ?? SyncService(apiService),
         ),
       ],
       child: const MyApp(),
@@ -84,7 +86,8 @@ void main() async {
 }
 
 final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
-final GlobalKey<ScaffoldMessengerState> rootScaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
+final GlobalKey<ScaffoldMessengerState> rootScaffoldMessengerKey =
+    GlobalKey<ScaffoldMessengerState>();
 
 class MyApp extends StatefulWidget {
   const MyApp({super.key});
@@ -113,7 +116,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           SnackBar(
             content: Text(
               message,
-              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              style: const TextStyle(
+                  color: Colors.white, fontWeight: FontWeight.bold),
             ),
             backgroundColor: const Color(0xFFE53935),
             behavior: SnackBarBehavior.floating,
@@ -159,7 +163,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           debugShowCheckedModeBanner: false,
           theme: buildLumoraLightTheme(),
           darkTheme: buildLumoraDarkTheme(),
-          themeMode: settings.isDarkMode ? ThemeMode.dark : ThemeMode.light,
+          themeMode: settings.themeMode,
           home: const LoginScreen(),
         );
       },
