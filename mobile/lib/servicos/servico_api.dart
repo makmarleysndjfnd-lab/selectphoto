@@ -5442,6 +5442,27 @@ class ApiService {
     }
   }
 
+  /// Etapa 73: Admin aprova ou rejeita comprovante de repasse diário em espécie (100%)
+  Future<Map<String, dynamic>> reviewDailyCashRepasse(
+    String proofId, {
+    required String status, // APPROVED | REJECTED
+    String? reviewNote,
+  }) async {
+    try {
+      final resp = await _dio.post(
+        '/monthly-closing/cash-repasse/$proofId/review',
+        data: {
+          'decision': status.trim().toUpperCase(),
+          if (reviewNote != null && reviewNote.trim().isNotEmpty)
+            'reason': reviewNote.trim(),
+        },
+      );
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
   Future<List<Map<String, dynamic>>> getStoredFinancialPdfs({
     String? from,
     String? to,

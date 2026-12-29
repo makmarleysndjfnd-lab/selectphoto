@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import '../servicos/servico_api.dart';
 import '../widgets/fullscreen_signature_screen.dart';
@@ -160,6 +162,7 @@ class _TelaExtratoMensalVendedorState extends State<TelaExtratoMensalVendedor> {
     final transferredCtrl = TextEditingController();
     final notesCtrl = TextEditingController();
     String mode = 'DEPOSIT_RECEIPT'; // DEPOSIT_RECEIPT | CONVERT_TO_ADVANCE
+    File? receiptPhoto;
     bool submitting = false;
 
     await showDialog(
@@ -190,7 +193,7 @@ class _TelaExtratoMensalVendedorState extends State<TelaExtratoMensalVendedor> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  'No regime mensal, 100% do dinheiro físico recebido em vendas pertence à empresa. Você pode informar o repasse/depósito ou converter o valor retido em Vale assinado.',
+                  'No regime mensal, 100% do dinheiro físico recebido em vendas pertence à empresa. Você pode informar o repasse/depósito com foto do comprovante ou converter o valor retido em Vale assinado.',
                   style: TextStyle(color: Colors.white70, fontSize: 12),
                 ),
                 const SizedBox(height: 12),
@@ -254,6 +257,93 @@ class _TelaExtratoMensalVendedorState extends State<TelaExtratoMensalVendedor> {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 10),
+                  if (receiptPhoto != null) ...[
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.file(
+                        receiptPhoto!,
+                        height: 120,
+                        width: double.infinity,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton.icon(
+                          onPressed: submitting
+                              ? null
+                              : () => setDialogState(() => receiptPhoto = null),
+                          icon: const Icon(Icons.delete_outline,
+                              color: Colors.redAccent, size: 16),
+                          label: const Text('Remover foto',
+                              style: TextStyle(
+                                  color: Colors.redAccent, fontSize: 11.5)),
+                        ),
+                      ],
+                    ),
+                  ] else
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: _cyan,
+                              side: BorderSide(color: _cyan.withOpacity(0.55)),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            onPressed: submitting
+                                ? null
+                                : () async {
+                                    final picked = await ImagePicker().pickImage(
+                                      source: ImageSource.camera,
+                                      maxWidth: 1600,
+                                      imageQuality: 80,
+                                    );
+                                    if (picked != null) {
+                                      setDialogState(() =>
+                                          receiptPhoto = File(picked.path));
+                                    }
+                                  },
+                            icon: const Icon(Icons.camera_alt_rounded, size: 16),
+                            label: const Text('Câmera',
+                                style: TextStyle(fontSize: 12)),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: _cyan,
+                              side: BorderSide(color: _cyan.withOpacity(0.55)),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            onPressed: submitting
+                                ? null
+                                : () async {
+                                    final picked = await ImagePicker().pickImage(
+                                      source: ImageSource.gallery,
+                                      maxWidth: 1600,
+                                      imageQuality: 80,
+                                    );
+                                    if (picked != null) {
+                                      setDialogState(() =>
+                                          receiptPhoto = File(picked.path));
+                                    }
+                                  },
+                            icon: const Icon(Icons.photo_library_rounded,
+                                size: 16),
+                            label: const Text('Galeria',
+                                style: TextStyle(fontSize: 12)),
+                          ),
+                        ),
+                      ],
+                    ),
                 ],
                 const SizedBox(height: 10),
                 TextField(
@@ -322,10 +412,16 @@ class _TelaExtratoMensalVendedorState extends State<TelaExtratoMensalVendedor> {
 
                       setDialogState(() => submitting = true);
                       try {
+                        String? uploadedReceiptUrl;
+                        if (receiptPhoto != null) {
+                          uploadedReceiptUrl =
+                              await _api.uploadFile(receiptPhoto!.path);
+                        }
                         await _api.submitDailyCashRepasse(
                           cashTotal: total,
                           amountTransferred: transferred,
                           mode: mode,
+                          receiptUrl: uploadedReceiptUrl,
                           notes: notesCtrl.text.trim(),
                           signatureDataUrl: sigDataUrl,
                         );
@@ -339,8 +435,15 @@ class _TelaExtratoMensalVendedorState extends State<TelaExtratoMensalVendedor> {
                             isError: true);
                       }
                     },
-              child: const Text('Registrar Repasse',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
+              child: submitting
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.black),
+                    )
+                  : const Text('Registrar Repasse',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
             ),
           ],
         ),

@@ -492,7 +492,12 @@ export async function getStoredFinancialPdfBinary(params: {
  * Job de autoexclusão após 365 dias: remove o objeto .pdf do Backblaze B2 (quando houver)
  * e apaga os registros expirados de StoredFinancialPdf.
  */
-export async function purgeExpiredFinancialPdfs(referenceNow: Date = new Date()) {
+export async function purgeExpiredFinancialPdfs(
+  referenceNow: Date = new Date(),
+  options?: {
+    deleteB2Object?: (bucket: string, key: string) => Promise<void>;
+  }
+) {
   const expired = await prisma.storedFinancialPdf.findMany({
     where: {
       expiresAt: { lte: referenceNow },
@@ -508,34 +513,50 @@ export async function purgeExpiredFinancialPdfs(referenceNow: Date = new Date())
   });
 
   let s3DeletedCount = 0;
+  let failedB2Count = 0;
+  const deletableRows: typeof expired = [];
   const bucket = process.env.B2_BUCKET_NAME || 'selectphoto-comprovantes-app';
   const hasB2 =
-    !isExternalServicesDisabled() &&
-    Boolean(process.env.B2_KEY_ID && process.env.B2_APPLICATION_KEY);
+    Boolean(options?.deleteB2Object) ||
+    (!isExternalServicesDisabled() &&
+      Boolean(process.env.B2_KEY_ID && process.env.B2_APPLICATION_KEY));
+
+  const performDeleteB2 =
+    options?.deleteB2Object ||
+    (async (targetBucket: string, targetKey: string) => {
+      await s3.send(
+        new DeleteObjectCommand({
+          Bucket: targetBucket,
+          Key: targetKey,
+        })
+      );
+    });
 
   for (const row of expired) {
     if (row.storageKey && hasB2) {
       try {
-        await s3.send(
-          new DeleteObjectCommand({
-            Bucket: bucket,
-            Key: row.storageKey,
-          })
-        );
+        await performDeleteB2(bucket, row.storageKey);
         s3DeletedCount += 1;
+        deletableRows.push(row);
       } catch (err) {
-        console.warn(`[CRON PDF 365d] Falha ao remover ${row.storageKey} do B2:`, err);
+        failedB2Count += 1;
+        console.warn(
+          `[CRON PDF 365d] Falha ao remover ${row.storageKey} do B2; registro ${row.id} preservado no banco para retry:`,
+          err
+        );
       }
+    } else {
+      deletableRows.push(row);
     }
   }
 
-  if (expired.length > 0) {
+  if (deletableRows.length > 0) {
     await prisma.storedFinancialPdf.deleteMany({
-      where: { id: { in: expired.map((e) => e.id) } },
+      where: { id: { in: deletableRows.map((e) => e.id) } },
     });
 
     const byCompany = new Map<string, number>();
-    for (const e of expired) {
+    for (const e of deletableRows) {
       byCompany.set(e.companyId, (byCompany.get(e.companyId) || 0) + 1);
     }
     for (const [compId, count] of byCompany.entries()) {
@@ -545,7 +566,11 @@ export async function purgeExpiredFinancialPdfs(referenceNow: Date = new Date())
         action: 'FINANCIAL_PDFS_AUTO_PURGED_365D',
         entityType: 'StoredFinancialPdf',
         entityReference: `PDF_PURGE_${referenceNow.toISOString().slice(0, 10)}`,
-        newValues: { deletedCount: count, retentionDays: PDF_RETENTION_DAYS },
+        newValues: {
+          deletedCount: count,
+          failedB2Count,
+          retentionDays: PDF_RETENTION_DAYS,
+        },
         reason: `Autoexclusão programada de ${count} PDF(s) após retenção de ${PDF_RETENTION_DAYS} dias`,
         authorName: 'Sistema (Cron Retenção 365d)',
         authorRole: 'SYSTEM',
@@ -554,7 +579,8 @@ export async function purgeExpiredFinancialPdfs(referenceNow: Date = new Date())
   }
 
   return {
-    deletedCount: expired.length,
+    deletedCount: deletableRows.length,
     s3DeletedCount,
+    failedB2Count,
   };
 }

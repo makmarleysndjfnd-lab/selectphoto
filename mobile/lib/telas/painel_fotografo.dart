@@ -9,6 +9,8 @@ import 'dart:convert';
 
 import 'lista_fichas_fotografo.dart';
 import 'tela_meus_vales.dart';
+import 'tela_extrato_mensal_vendedor.dart';
+import '../provedores/provedor_funcionalidades_empresa.dart';
 import '../servicos/servico_api.dart';
 import '../servicos/servico_sincronizacao.dart';
 
@@ -1575,6 +1577,27 @@ class _PhotographerDashboardState extends State<PhotographerDashboard>
                     icon: const Icon(Icons.account_balance_wallet_rounded,
                         color: Color(0xFF00E5FF)),
                     tooltip: 'Meus Vales / Pendências',
+                  ),
+                  Builder(
+                    builder: (ctx) {
+                      final prov = ctx.watch<CompanyFeaturesProvider>();
+                      final showMonthlyExtract = prov.regime.isMonthly ||
+                          prov.regime.showMonthlyExtractToStaff;
+                      if (!showMonthlyExtract) return const SizedBox.shrink();
+                      return IconButton(
+                        onPressed: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const TelaExtratoMensalVendedor(),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.assignment_turned_in_rounded,
+                            color: Color(0xFF10B981)),
+                        tooltip: 'Extrato Mensal / Multas & PDFs',
+                      );
+                    },
                   ),
                   IconButton(
                     icon: const Icon(Icons.settings, color: Colors.white70),

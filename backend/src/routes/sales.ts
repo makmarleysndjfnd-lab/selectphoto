@@ -729,6 +729,12 @@ async function finalizeSaleWithReceipt(params: {
           ...(input.contactRating !== null ? { contactRating: input.contactRating } : {}),
         },
       });
+      if (scenario0Override.consumedRequestId) {
+        await tx.salePriceOverrideRequest.update({
+          where: { id: scenario0Override.consumedRequestId },
+          data: { status: 'CONSUMED', saleId: updatedSale.id },
+        });
+      }
 
       if (shouldDeductCoverStock && !existingSingle.coverDeducted && updatedSale.hasCover) {
         const deducted = await deductCoverForSellerSale(tx, {
@@ -1696,11 +1702,16 @@ router.put('/:id', authenticateToken, async (req: AuthRequest, res: any) => {
       }
     }
 
-    if (parsedValue !== undefined && !isManager) {
+    if ((parsedValue !== undefined || req.body.bookQuantity !== undefined) && !isManager) {
       const opCfgPut = await getCompanyOperationalConfig(companyId);
-      const putQty = Math.max(1, Math.round(Number(req.body.bookQuantity ?? existing.bookQuantity ?? 1)));
+      const effectivePutValue =
+        parsedValue !== undefined ? parsedValue : Number(existing.value);
+      const putQty = Math.max(
+        1,
+        Math.min(100, Math.round(Number(req.body.bookQuantity ?? existing.bookQuantity ?? 1)))
+      );
       const putPolicy = evaluateSalePricePolicy({
-        saleValueReais: parsedValue,
+        saleValueReais: effectivePutValue,
         bookQuantity: putQty,
         priceOverrideApproved: false,
         operationalConfig: opCfgPut,
@@ -1708,6 +1719,8 @@ router.put('/:id', authenticateToken, async (req: AuthRequest, res: any) => {
       if (putPolicy.shouldBlock) {
         return res.status(400).json({
           code: putPolicy.minimumPriceBlocked ? 'MINIMUM_BOOK_PRICE_NOT_MET' : 'DISCOUNT_LIMIT_EXCEEDED',
+          minimumRequiredCents: putPolicy.minimumRequiredCents,
+          bookQuantity: putQty,
           error: putPolicy.priceDivergenceDetail || 'Valor abaixo do mínimo permitido pela empresa.',
         });
       }

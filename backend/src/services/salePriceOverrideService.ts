@@ -260,15 +260,34 @@ export async function resolveSalePriceOverrideApproval(params: {
   // 2. Verificar PIN offline de 6 dígitos (HMAC determinístico para ficha + qtd + valor)
   if (params.priceOverridePin && String(params.priceOverridePin).trim().length > 0) {
     const pinHash = hashPinForAudit(params.priceOverridePin);
-    const revokedReq = await params.tx.salePriceOverrideRequest.findFirst({
+    const now = new Date();
+    const blockedReq = await params.tx.salePriceOverrideRequest.findFirst({
       where: {
         companyId: params.companyId,
         pinCodeHash: pinHash,
-        status: { in: ['REJECTED', 'CANCELLED'] },
+        status: { in: ['REJECTED', 'CANCELLED', 'CONSUMED'] },
       },
       orderBy: { updatedAt: 'desc' },
     });
-    if (revokedReq) {
+    if (blockedReq) {
+      return {
+        approved: false,
+        approvedById: null,
+        reason: null,
+        pinUsed: false,
+        consumedRequestId: null,
+      };
+    }
+
+    const latestPinReq = await params.tx.salePriceOverrideRequest.findFirst({
+      where: {
+        companyId: params.companyId,
+        pinCodeHash: pinHash,
+        status: 'APPROVED',
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (latestPinReq?.expiresAt && latestPinReq.expiresAt.getTime() <= now.getTime()) {
       return {
         approved: false,
         approvedById: null,
@@ -286,23 +305,15 @@ export async function resolveSalePriceOverrideApproval(params: {
       saleValueCents: params.saleValueCents,
     });
     if (check.valid) {
-      const matchingReq = await params.tx.salePriceOverrideRequest.findFirst({
-        where: {
-          companyId: params.companyId,
-          pinCodeHash: pinHash,
-          status: 'APPROVED',
-        },
-        orderBy: { createdAt: 'desc' },
-      });
       return {
         approved: true,
-        approvedById: matchingReq?.approvedByUserId || null,
+        approvedById: latestPinReq?.approvedByUserId || null,
         reason:
           params.priceOverrideReason?.trim() ||
-          matchingReq?.reason ||
+          latestPinReq?.reason ||
           `Liberação via PIN offline (${check.matchedRef})`,
         pinUsed: true,
-        consumedRequestId: matchingReq?.id || null,
+        consumedRequestId: latestPinReq?.id || null,
       };
     }
   }

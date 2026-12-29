@@ -23,7 +23,7 @@ const router = Router();
 const uploadDir = path.resolve(__dirname, '../../uploads');
 
 // GET /api/company/features
-// Retorna os módulos resolvidos, preset e soloMode da empresa autenticada
+// Retorna os módulos resolvidos, preset, soloMode e operationalRegime da empresa autenticada
 router.get('/features', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
     const companyId = req.user?.companyId;
@@ -37,6 +37,17 @@ router.get('/features', authenticateToken, async (req: AuthRequest, res: Respons
           soloMode: false,
           enabledCount: catalog.totalFeatures,
           totalCount: catalog.totalFeatures,
+          operationalRegime: {
+            closingMode: 'DAILY',
+            closingCycleDay: 1,
+            requireSaleReceiptPhoto: true,
+            minBookSalePriceEnabled: false,
+            minBookSalePriceCents: null,
+            requireAdvanceSignature: false,
+            autoDeductAdvancesOnClosing: false,
+            showMonthlyExtractToStaff: true,
+            enableBaseSalaryField: false,
+          },
         });
         return;
       }
@@ -44,7 +55,10 @@ router.get('/features', authenticateToken, async (req: AuthRequest, res: Respons
       return;
     }
 
-    const resolved = await getCompanyFeaturesById(companyId, { skipCache: true });
+    const [resolved, opCfg] = await Promise.all([
+      getCompanyFeaturesById(companyId, { skipCache: true }),
+      getCompanyOperationalConfig(companyId),
+    ]);
     res.json({
       companyId,
       planPreset: resolved.planPreset,
@@ -52,6 +66,17 @@ router.get('/features', authenticateToken, async (req: AuthRequest, res: Respons
       soloMode: resolved.soloMode,
       enabledCount: resolved.enabledCount,
       totalCount: resolved.totalCount,
+      operationalRegime: {
+        closingMode: opCfg.closingMode,
+        closingCycleDay: opCfg.closingCycleDay,
+        requireSaleReceiptPhoto: opCfg.requireSaleReceiptPhoto,
+        minBookSalePriceEnabled: opCfg.minBookSalePriceEnabled,
+        minBookSalePriceCents: opCfg.minBookSalePriceCents,
+        requireAdvanceSignature: opCfg.requireAdvanceSignature,
+        autoDeductAdvancesOnClosing: opCfg.autoDeductAdvancesOnClosing,
+        showMonthlyExtractToStaff: opCfg.showMonthlyExtractToStaff,
+        enableBaseSalaryField: opCfg.enableBaseSalaryField,
+      },
     });
   } catch (err) {
     console.error('Erro ao consultar módulos da empresa:', err);

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../servicos/servico_api.dart';
+import '../widgets/authenticated_image.dart';
 import '../widgets/fullscreen_signature_screen.dart';
 import 'tela_arquivo_pdfs_365d.dart';
 import 'tela_liberacoes_pin_admin.dart';
@@ -101,6 +102,118 @@ class _TelaFechamentoMensalAdminState extends State<TelaFechamentoMensalAdmin> {
         backgroundColor: isError ? _red : _green,
       ),
     );
+  }
+
+  Future<void> _openProofPhotoViewer(String url, String subtitle) async {
+    await showDialog(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: _bg,
+        insetPadding: const EdgeInsets.all(14),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AppBar(
+              backgroundColor: _cardBg,
+              foregroundColor: Colors.white,
+              automaticallyImplyLeading: false,
+              title: Text(
+                subtitle,
+                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
+              ),
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: () => Navigator.of(ctx).pop(),
+                ),
+              ],
+            ),
+            Flexible(
+              child: InteractiveViewer(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: AuthenticatedImage(
+                    url: url,
+                    fit: BoxFit.contain,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _reviewCashProof(
+    Map<String, dynamic> proof, {
+    required bool approve,
+  }) async {
+    String? rejectReason;
+    if (!approve) {
+      final ctrl = TextEditingController();
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: _cardBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: _red.withOpacity(0.5)),
+          ),
+          title: const Text(
+            'Rejeitar Comprovante de Repasse',
+            style: TextStyle(color: Colors.white, fontSize: 15.5),
+          ),
+          content: TextField(
+            controller: ctrl,
+            maxLines: 2,
+            style: const TextStyle(color: Colors.white, fontSize: 13),
+            decoration: InputDecoration(
+              labelText: 'Motivo da rejeição (opcional)',
+              hintText: 'Ex: Valor divergente ou foto ilegível',
+              labelStyle: const TextStyle(color: _accentSoft),
+              hintStyle: const TextStyle(color: Colors.white30),
+              filled: true,
+              fillColor: _bg,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancelar',
+                  style: TextStyle(color: Color(0xFF94A3B8))),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: _red,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Rejeitar'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
+      rejectReason = ctrl.text.trim();
+    }
+
+    try {
+      await _api.reviewDailyCashRepasse(
+        proof['id'].toString(),
+        status: approve ? 'APPROVED' : 'REJECTED',
+        reviewNote: rejectReason,
+      );
+      _showMsg(approve
+          ? 'Comprovante de repasse aprovado!'
+          : 'Comprovante de repasse rejeitado.');
+      await _load();
+    } catch (e) {
+      _showMsg(e.toString().replaceFirst('Exception: ', ''), isError: true);
+    }
   }
 
   Future<void> _openAddAdjustmentModal(Map<String, dynamic> staff) async {
@@ -751,6 +864,10 @@ class _TelaFechamentoMensalAdminState extends State<TelaFechamentoMensalAdmin> {
         0;
     final salesCount = int.tryParse((staff['salesCount'] ?? 0).toString()) ?? 0;
     final adjustments = (staff['adjustments'] as List?) ?? [];
+    final cashConference = staff['cashConference'] is Map
+        ? Map<String, dynamic>.from(staff['cashConference'] as Map)
+        : null;
+    final cashProofs = (cashConference?['proofs'] as List?) ?? [];
 
     final isBlocked = unsignedCount > 0 || pendingApprovalsCount > 0;
 
@@ -950,6 +1067,151 @@ class _TelaFechamentoMensalAdminState extends State<TelaFechamentoMensalAdmin> {
                           }
                         },
                       ),
+                  ],
+                ),
+              );
+            }),
+          ],
+
+          if (cashProofs.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            const Text(
+              'Comprovantes de Repasse em Espécie (100%):',
+              style: TextStyle(
+                  color: Color(0xFF38BDF8),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            ...cashProofs.map((rawProof) {
+              final pr = Map<String, dynamic>.from(rawProof as Map);
+              final prStatus =
+                  (pr['status'] ?? 'PENDING_REVIEW').toString().toUpperCase();
+              final isPending = prStatus == 'PENDING_REVIEW' || prStatus == 'PENDING';
+              final isApproved = prStatus == 'APPROVED';
+              final statusColor = isApproved
+                  ? _green
+                  : (isPending ? _amber : _red);
+              final statusLabel = isApproved
+                  ? 'APROVADO'
+                  : (isPending ? 'PENDENTE' : 'REJEITADO');
+              final transferredCents =
+                  int.tryParse((pr['transferredCents'] ?? 0).toString()) ?? 0;
+              final retainedCents =
+                  int.tryParse((pr['retainedAsAdvanceCents'] ?? 0).toString()) ?? 0;
+              final refDate = (pr['referenceDate'] ?? '').toString();
+              final receiptUrl = (pr['receiptUrl'] ?? '').toString().trim();
+              final prNotes = (pr['notes'] ?? '').toString().trim();
+
+              return Container(
+                margin: const EdgeInsets.only(top: 6),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: _bg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: isPending
+                        ? _amber.withOpacity(0.55)
+                        : Colors.white12,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.payments_rounded,
+                            size: 16, color: statusColor),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Dia $refDate • Repasse: ${_brl.format(transferredCents / 100.0)}${retainedCents > 0 ? ' · Vale: ${_brl.format(retainedCents / 100.0)}' : ''}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: statusColor.withOpacity(0.16),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            statusLabel,
+                            style: TextStyle(
+                              color: statusColor,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (prNotes.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Text(
+                          prNotes,
+                          style: const TextStyle(
+                              color: Colors.white60, fontSize: 11),
+                        ),
+                      ),
+                    if (receiptUrl.isNotEmpty || isPending) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          if (receiptUrl.isNotEmpty)
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFF38BDF8),
+                                side: BorderSide(
+                                    color: const Color(0xFF38BDF8)
+                                        .withOpacity(0.5)),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              onPressed: () => _openProofPhotoViewer(
+                                receiptUrl,
+                                'Comprovante $refDate • $name',
+                              ),
+                              icon: const Icon(Icons.image_rounded, size: 15),
+                              label: const Text('Ver Foto',
+                                  style: TextStyle(fontSize: 11.5)),
+                            ),
+                          if (isPending) ...[
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: _green,
+                                foregroundColor: Colors.white,
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              onPressed: () =>
+                                  _reviewCashProof(pr, approve: true),
+                              icon: const Icon(Icons.check_rounded, size: 15),
+                              label: const Text('Aprovar',
+                                  style: TextStyle(fontSize: 11.5)),
+                            ),
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: _red,
+                                side: BorderSide(color: _red.withOpacity(0.6)),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              onPressed: () =>
+                                  _reviewCashProof(pr, approve: false),
+                              icon: const Icon(Icons.close_rounded, size: 15),
+                              label: const Text('Rejeitar',
+                                  style: TextStyle(fontSize: 11.5)),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               );

@@ -517,7 +517,7 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
       _api.setToken(supportToken);
       _api.setCompanyDisplayName(compName);
 
-      // Limpa cache da empresa anterior e aplica imediatamente as flags da empresa alvo
+      // Limpa cache da empresa anterior e aplica imediatamente as flags e regime da empresa alvo
       await CompanyFeaturesProvider.instance.resetToFull();
       final hasInlineFeatures =
           res['companyFeatures'] is Map || res['planPreset'] != null;
@@ -529,10 +529,12 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
           await CompanyFeaturesProvider.instance.applyFromPayload(freshFeatures);
         } catch (_) {
           final fallbackFlags = _extractCompanyFlags(empresa);
+          final fallbackRegime = _extractCompanyRegime(empresa);
           await CompanyFeaturesProvider.instance.applyFromPayload({
             'planPreset': empresa['planPreset']?.toString() ??
                 CompanyFeaturesEngine.deducePreset(fallbackFlags),
             'companyFeatures': fallbackFlags,
+            'operationalRegime': fallbackRegime.toJson(),
           });
         }
       }
