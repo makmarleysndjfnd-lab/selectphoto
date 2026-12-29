@@ -174,6 +174,7 @@ import ownerSupportRoutes from './routes/ownerSupport';
 import companyIntegrationsRoutes from './routes/companyIntegrations';
 import companyOperationalConfigRoutes from './routes/companyOperationalConfig';
 import advancesRoutes from './routes/advances';
+import monthlyStaffClosingRoutes from './routes/monthlyStaffClosing';
 import { initWarrantyCron } from './jobs/warrantyCron';
 import { initBackupCron } from './jobs/backupCron';
 import { initAsaasQueueCron } from './jobs/asaasQueueCron';
@@ -184,6 +185,7 @@ app.use('/api/clients', authenticatedLargeJson(largeJson50mbParser), clientRoute
 app.use('/api/sales', authenticatedLargeJson(largeJson50mbParser, (p) => p.startsWith('/public/')), salesRoutes);
 app.use('/api/credit', authenticatedLargeJson(largeJson20mbParser, (p) => p.startsWith('/webhooks/')), creditRoutes);
 app.use('/api/advances', authenticatedLargeJson(largeJson20mbParser), advancesRoutes);
+app.use('/api/monthly-closing', authenticatedLargeJson(largeJson20mbParser), monthlyStaffClosingRoutes);
 
 // Parser padrão de 2MB para todas as demais rotas
 app.use(defaultJsonParser);

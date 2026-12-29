@@ -692,6 +692,18 @@ router.post('/', authenticateToken, requireAdmin, requireCompanyFeature('funcion
       }
     }
     
+    const parsedBaseSalaryCents = (() => {
+      if (req.body?.baseSalaryCents !== undefined && req.body?.baseSalaryCents !== null && String(req.body.baseSalaryCents).trim() !== '') {
+        const n = Math.round(Number(req.body.baseSalaryCents));
+        return Number.isFinite(n) && n >= 0 ? n : null;
+      }
+      if (req.body?.baseSalaryBrl !== undefined && req.body?.baseSalaryBrl !== null && String(req.body.baseSalaryBrl).trim() !== '') {
+        const brl = Number(String(req.body.baseSalaryBrl).replace(',', '.'));
+        return Number.isFinite(brl) && brl >= 0 ? Math.round(brl * 100) : null;
+      }
+      return null;
+    })();
+
     const newUser = await prisma.user.create({
       data: { 
         name, 
@@ -707,6 +719,7 @@ router.post('/', authenticateToken, requireAdmin, requireCompanyFeature('funcion
         sellerVehicleType: sellerProfile.sellerVehicleType,
         sellerBookProfile: sellerProfile.sellerBookProfile,
         salesType: salesType ? String(salesType).trim() : sellerProfile.salesType,
+        baseSalaryCents: parsedBaseSalaryCents,
         profilePhotoUrl,
         criminalRecordUrl,
         photographerCode,
@@ -838,6 +851,20 @@ router.put('/:id', authenticateToken, requireAdmin, requireCompanyFeature('funci
       sellerBookProfile: sellerProfile.sellerBookProfile,
       salesType: sellerProfile.salesType,
       ...(pixKey !== undefined ? { pixKey: typeof pixKey === 'string' && pixKey.trim() !== '' ? pixKey.trim().slice(0, 140) : null } : {}),
+      ...(req.body?.baseSalaryCents !== undefined || req.body?.baseSalaryBrl !== undefined
+        ? {
+            baseSalaryCents: (() => {
+              if (req.body?.baseSalaryCents !== undefined) {
+                if (req.body.baseSalaryCents === null || String(req.body.baseSalaryCents).trim() === '') return null;
+                const n = Math.round(Number(req.body.baseSalaryCents));
+                return Number.isFinite(n) && n >= 0 ? n : null;
+              }
+              if (req.body.baseSalaryBrl === null || String(req.body.baseSalaryBrl).trim() === '') return null;
+              const brl = Number(String(req.body.baseSalaryBrl).replace(',', '.'));
+              return Number.isFinite(brl) && brl >= 0 ? Math.round(brl * 100) : null;
+            })(),
+          }
+        : {}),
       profilePhotoUrl,
       criminalRecordUrl
     };

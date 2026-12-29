@@ -32,6 +32,11 @@ import {
   restoreCoverForCanceledSale,
 } from '../services/coverStockService';
 import {
+  generateAdminOfflinePin,
+  resolveSalePriceOverrideApproval,
+} from '../services/salePriceOverrideService';
+import { buildConfirmedSaleWhere, isSaleConfirmedForCompany } from '../utils/confirmedSaleFilter';
+import {
   issueBuyerConfirmationLink,
   recordBuyerConfirmationSkipped,
   invalidateAndReissueConfirmationOnSaleChange,
@@ -53,6 +58,8 @@ async function assertSalePaymentFeaturesAllowed(
     paymentMethod: string;
     payments?: Array<{ method: string; amount: number }> | null;
     credit?: { downPaymentMethod?: string | null } | null;
+    explicitHasCoverRequested?: boolean;
+    product?: string | null;
   }
 ): Promise<ResolvedCompanyFeatures> {
   const resolved = await getCompanyFeaturesById(companyId);
@@ -92,6 +99,14 @@ async function assertSalePaymentFeaturesAllowed(
     const downKey = resolvePaymentMethodFeatureKey(input.credit.downPaymentMethod);
     if (downKey && !features[downKey]) {
       throwDisabled(downKey);
+    }
+  }
+
+  if (!features.estoqueCapas) {
+    const prodLower = String(input.product || '').toLowerCase();
+    const mentionsCapa = /\bcapa\b/i.test(prodLower) && !prodLower.includes('sem capa');
+    if (mentionsCapa) {
+      throwDisabled('estoqueCapas');
     }
   }
 
@@ -421,7 +436,12 @@ function parseSaleInput(body: any) {
   };
 
   const effectiveProduct = product ? String(product).trim() : 'Mídias fotográficas';
+  const explicitHasCoverRequested =
+    body.hasCover === true || body.hasCover === 'true' || body.hasCover === 1 || body.hasCover === '1';
   const effectiveHasCover = resolveSaleHasCover(body.hasCover, effectiveProduct);
+  const rawQty = body.bookQuantity ?? body.quantity ?? 1;
+  const parsedQty = Math.round(Number(rawQty));
+  const bookQuantity = Number.isFinite(parsedQty) && parsedQty >= 1 && parsedQty <= 100 ? parsedQty : 1;
 
   return {
     clientId: String(clientId),
@@ -429,6 +449,11 @@ function parseSaleInput(body: any) {
     city: String(city).trim(),
     product: effectiveProduct,
     hasCover: effectiveHasCover,
+    explicitHasCoverRequested,
+    bookQuantity,
+    priceOverrideRequestId: body.priceOverrideRequestId ? String(body.priceOverrideRequestId).trim() : null,
+    priceOverridePin: body.priceOverridePin ? String(body.priceOverridePin).trim() : null,
+    priceOverrideReason: body.priceOverrideReason ? String(body.priceOverrideReason).trim() : null,
     fichaNumber: fichaNumber ? String(fichaNumber).trim() : null,
     paymentMethod: effectivePaymentMethod,
     payments: parsedPayments,
@@ -639,14 +664,31 @@ async function finalizeSaleWithReceipt(params: {
 
       // Pertence ao mesmo vendedor e dados são equivalentes: anexar o comprovante à venda existente de forma atômica
       const scenario0OpCfg = await getCompanyOperationalConfig(params.companyId, tx as any);
+      const scenario0Override = await resolveSalePriceOverrideApproval({
+        tx,
+        companyId: params.companyId,
+        client,
+        sellerId: params.sellerId,
+        callerRole: params.callerRole,
+        callerUserId: params.sellerId,
+        bookQuantity: input.bookQuantity,
+        saleValueCents: Math.round(input.value * 100),
+        priceOverrideRequestId: input.priceOverrideRequestId,
+        priceOverridePin: input.priceOverridePin,
+        priceOverrideReason: input.priceOverrideReason,
+      });
       const scenario0PricePolicy = evaluateSalePricePolicy({
         saleValueReais: input.value,
+        bookQuantity: input.bookQuantity,
+        priceOverrideApproved: scenario0Override.approved,
         operationalConfig: scenario0OpCfg,
       });
       if (scenario0PricePolicy.shouldBlock) {
         throw {
           status: 400,
-          code: 'DISCOUNT_LIMIT_EXCEEDED',
+          code: scenario0PricePolicy.minimumPriceBlocked ? 'MINIMUM_BOOK_PRICE_NOT_MET' : 'DISCOUNT_LIMIT_EXCEEDED',
+          minimumRequiredCents: scenario0PricePolicy.minimumRequiredCents,
+          bookQuantity: input.bookQuantity,
           message:
             scenario0PricePolicy.priceDivergenceDetail ||
             'Desconto acima do máximo permitido pela empresa.',
@@ -662,7 +704,15 @@ async function finalizeSaleWithReceipt(params: {
         data: {
           paymentStatus: 'PAID',
           status: 'PRONTO',
-          hasCover: input.hasCover,
+          hasCover: shouldDeductCoverStock ? input.hasCover : false,
+          bookQuantity: input.bookQuantity,
+          ...(scenario0Override.approved
+            ? {
+                priceOverrideApprovedById: scenario0Override.approvedById,
+                priceOverrideReason: scenario0Override.reason,
+                priceOverridePinUsed: scenario0Override.pinUsed,
+              }
+            : {}),
           receiptUrl: params.receiptUrl,
           priceDivergenceAlert: existingSingle.priceDivergenceAlert || scenario0PricePolicy.priceDivergenceAlert,
           priceDivergenceDetail:
@@ -741,16 +791,41 @@ async function finalizeSaleWithReceipt(params: {
       };
     }
 
-      const { payments: paymentsList, credit: creditInput, ...saleData } = input;
+      const {
+        payments: paymentsList,
+        credit: creditInput,
+        explicitHasCoverRequested: _exCov1,
+        priceOverrideRequestId: _ovReq1,
+        priceOverridePin: _ovPin1,
+        priceOverrideReason: _ovRes1,
+        ...saleData
+      } = input;
       const scenario1OpCfg = await getCompanyOperationalConfig(params.companyId, tx as any);
+      const scenario1Override = await resolveSalePriceOverrideApproval({
+        tx,
+        companyId: params.companyId,
+        client,
+        sellerId: params.sellerId,
+        callerRole: params.callerRole,
+        callerUserId: params.sellerId,
+        bookQuantity: input.bookQuantity,
+        saleValueCents: Math.round(input.value * 100),
+        priceOverrideRequestId: input.priceOverrideRequestId,
+        priceOverridePin: input.priceOverridePin,
+        priceOverrideReason: input.priceOverrideReason,
+      });
       const scenario1PricePolicy = evaluateSalePricePolicy({
         saleValueReais: input.value,
+        bookQuantity: input.bookQuantity,
+        priceOverrideApproved: scenario1Override.approved,
         operationalConfig: scenario1OpCfg,
       });
       if (scenario1PricePolicy.shouldBlock) {
         throw {
           status: 400,
-          code: 'DISCOUNT_LIMIT_EXCEEDED',
+          code: scenario1PricePolicy.minimumPriceBlocked ? 'MINIMUM_BOOK_PRICE_NOT_MET' : 'DISCOUNT_LIMIT_EXCEEDED',
+          minimumRequiredCents: scenario1PricePolicy.minimumRequiredCents,
+          bookQuantity: input.bookQuantity,
           message:
             scenario1PricePolicy.priceDivergenceDetail ||
             'Desconto acima do máximo permitido pela empresa.',
@@ -785,6 +860,7 @@ async function finalizeSaleWithReceipt(params: {
       let sale = await tx.sale.create({
         data: {
           ...saleData,
+          hasCover: shouldDeductCoverStock ? saleData.hasCover : false,
           sellerId: params.sellerId,
           companyId: params.companyId,
           paymentStatus: creditInput ? 'PARTIALLY_PAID' : 'PAID',
@@ -798,9 +874,22 @@ async function finalizeSaleWithReceipt(params: {
           appliedCommissionPercent: scenario1Comm.percent,
           priceDivergenceAlert: scenario1PricePolicy.priceDivergenceAlert,
           priceDivergenceDetail: scenario1PricePolicy.priceDivergenceDetail,
+          ...(scenario1Override.approved
+            ? {
+                priceOverrideApprovedById: scenario1Override.approvedById,
+                priceOverrideReason: scenario1Override.reason,
+                priceOverridePinUsed: scenario1Override.pinUsed,
+              }
+            : {}),
           isLegacy: false,
         },
       });
+      if (scenario1Override.consumedRequestId) {
+        await tx.salePriceOverrideRequest.update({
+          where: { id: scenario1Override.consumedRequestId },
+          data: { status: 'CONSUMED', saleId: sale.id },
+        });
+      }
 
       if (shouldDeductCoverStock && sale.hasCover) {
         const deducted = await deductCoverForSellerSale(tx, {
@@ -1040,20 +1129,23 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: any) => {
         throw { status: 409, message: 'Cidade já foi fechada para esta ficha' };
       }
 
+      const postOpCfg = await getCompanyOperationalConfig(companyId, tx as any);
+      const requireReceipt = postOpCfg.requireSaleReceiptPhoto !== false;
+
       // 3. Buscar todas as vendas da ficha na empresa
       const allSales = await tx.sale.findMany({
         where: { clientId: input.clientId, companyId },
         orderBy: { date: 'asc' },
       });
 
-      const existingWithReceipt = allSales.find((s) => Boolean(s.receiptUrl));
-      if (existingWithReceipt) {
-        if (existingWithReceipt.sellerId !== sellerId) {
+      const existingConfirmed = allSales.find((s) => isSaleConfirmedForCompany(s, requireReceipt));
+      if (existingConfirmed) {
+        if (existingConfirmed.sellerId !== sellerId) {
           throw { status: 409, message: 'Venda já registrada para esta ficha por outro vendedor' };
         }
-        const isIdentical = areCommercialFieldsIdentical(existingWithReceipt, input, client.sequenceNumber);
+        const isIdentical = areCommercialFieldsIdentical(existingConfirmed, input, client.sequenceNumber);
         if (isIdentical) {
-          return { sale: existingWithReceipt, created: false };
+          return { sale: existingConfirmed, created: false };
         }
         throw {
           status: 409,
@@ -1090,19 +1182,43 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: any) => {
         throw { status: 409, message: 'Venda já registrada para esta ficha por outro fluxo' };
       }
 
-      // 4. Criar a venda (com comprovante se fornecido, ou pendente)
-      const { payments: postPayments, credit: postCredit, ...postSaleData } = input;
+      // 4. Criar a venda (confirmada imediatamente se tiver comprovante, for crediário OU se a empresa não exigir foto)
+      const {
+        payments: postPayments,
+        credit: postCredit,
+        explicitHasCoverRequested: _exCov2,
+        priceOverrideRequestId: _ovReq2,
+        priceOverridePin: _ovPin2,
+        priceOverrideReason: _ovRes2,
+        ...postSaleData
+      } = input;
       const hasReceipt = Boolean(postSaleData.receiptUrl);
-      const isConfirmedSale = hasReceipt || Boolean(postCredit);
-      const postOpCfg = await getCompanyOperationalConfig(companyId, tx as any);
+      const isConfirmedSale = hasReceipt || Boolean(postCredit) || !requireReceipt;
+      const postOverride = await resolveSalePriceOverrideApproval({
+        tx,
+        companyId,
+        client,
+        sellerId,
+        callerRole: req.user?.role,
+        callerUserId: req.user?.id,
+        bookQuantity: input.bookQuantity,
+        saleValueCents: Math.round(input.value * 100),
+        priceOverrideRequestId: input.priceOverrideRequestId,
+        priceOverridePin: input.priceOverridePin,
+        priceOverrideReason: input.priceOverrideReason,
+      });
       const postPricePolicy = evaluateSalePricePolicy({
         saleValueReais: input.value,
+        bookQuantity: input.bookQuantity,
+        priceOverrideApproved: postOverride.approved,
         operationalConfig: postOpCfg,
       });
       if (postPricePolicy.shouldBlock) {
         throw {
           status: 400,
-          code: 'DISCOUNT_LIMIT_EXCEEDED',
+          code: postPricePolicy.minimumPriceBlocked ? 'MINIMUM_BOOK_PRICE_NOT_MET' : 'DISCOUNT_LIMIT_EXCEEDED',
+          minimumRequiredCents: postPricePolicy.minimumRequiredCents,
+          bookQuantity: input.bookQuantity,
           message:
             postPricePolicy.priceDivergenceDetail ||
             'Desconto acima do máximo permitido pela empresa.',
@@ -1137,15 +1253,29 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: any) => {
       let sale = await tx.sale.create({
         data: {
           ...postSaleData,
+          hasCover: shouldDeductCoverStock ? postSaleData.hasCover : false,
           sellerId,
           status: isConfirmedSale ? 'PRONTO' : 'PENDING_RECEIPT',
-          paymentStatus: postCredit ? 'PARTIALLY_PAID' : (hasReceipt ? 'PAID' : 'PENDING_RECEIPT'),
+          paymentStatus: postCredit ? 'PARTIALLY_PAID' : (isConfirmedSale ? 'PAID' : 'PENDING_RECEIPT'),
           appliedCommissionPercent: postSaleComm.percent,
           priceDivergenceAlert: postPricePolicy.priceDivergenceAlert,
           priceDivergenceDetail: postPricePolicy.priceDivergenceDetail,
+          ...(postOverride.approved
+            ? {
+                priceOverrideApprovedById: postOverride.approvedById,
+                priceOverrideReason: postOverride.reason,
+                priceOverridePinUsed: postOverride.pinUsed,
+              }
+            : {}),
           companyId,
         },
       });
+      if (postOverride.consumedRequestId) {
+        await tx.salePriceOverrideRequest.update({
+          where: { id: postOverride.consumedRequestId },
+          data: { status: 'CONSUMED', saleId: sale.id },
+        });
+      }
 
       if (shouldDeductCoverStock && isConfirmedSale && sale.hasCover) {
         const deducted = await deductCoverForSellerSale(tx, {
@@ -1169,7 +1299,17 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: any) => {
         });
       }
 
-      if (hasReceipt || postCredit) {
+      if (isConfirmedSale) {
+        if (client.outcomeStatus === 'NON_SALE') {
+          await tx.nonSale.updateMany({
+            where: {
+              clientId: input.clientId,
+              companyId,
+              supersededAt: null,
+            },
+            data: { supersededAt: sale.date, supersededBySaleId: sale.id },
+          });
+        }
         const nextBookStatus =
           client.bookStatus === 'DISTRIBUTED_REBOLO' || client.bookStatus === 'IN_STOCK_REBOLO'
             ? 'REBOLO_SOLD'
@@ -1198,7 +1338,9 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: any) => {
             action: 'SALE',
             reason: postCredit
               ? `Venda a prazo concluída no valor de R$ ${input.value} com entrada de R$ ${(postCredit.downPaymentCents / 100).toFixed(2)} financiado em ${postCredit.installmentsCount}x`
-              : `Venda concluída no valor de R$ ${input.value} (${input.paymentMethod}) com anexos`,
+              : hasReceipt
+                ? `Venda concluída no valor de R$ ${input.value} (${input.paymentMethod}) com anexos`
+                : `Venda concluída no valor de R$ ${input.value} (${input.paymentMethod}) — comprovante opcional`,
           },
         });
       }
@@ -1343,6 +1485,8 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: any) => {
         error: error.message,
         ...(error.code ? { code: error.code } : {}),
         ...(error.feature ? { feature: error.feature } : {}),
+        ...(error.minimumRequiredCents !== undefined ? { minimumRequiredCents: error.minimumRequiredCents } : {}),
+        ...(error.bookQuantity !== undefined ? { bookQuantity: error.bookQuantity } : {}),
       });
     }
     console.error('[SALES] Erro ao registrar venda:', {
@@ -1458,6 +1602,8 @@ router.post(
           error: error.message,
           ...(error.code ? { code: error.code } : {}),
           ...(error.feature ? { feature: error.feature } : {}),
+          ...(error.minimumRequiredCents !== undefined ? { minimumRequiredCents: error.minimumRequiredCents } : {}),
+          ...(error.bookQuantity !== undefined ? { bookQuantity: error.bookQuantity } : {}),
         });
       }
       console.error('[SALES] Falha ao concluir venda com comprovante:', {
@@ -1515,11 +1661,11 @@ router.put('/:id', authenticateToken, async (req: AuthRequest, res: any) => {
       }
     }
 
+    const compFeaturesPut = await getCompanyFeaturesById(companyId);
     if (paymentMethod !== undefined && String(paymentMethod).trim() !== '') {
       const targetFeatureKey = resolvePaymentMethodFeatureKey(String(paymentMethod));
       if (targetFeatureKey) {
-        const compFeatures = await getCompanyFeaturesById(companyId);
-        if (!compFeatures.features[targetFeatureKey]) {
+        if (!compFeaturesPut.features[targetFeatureKey]) {
           return res.status(403).json({
             code: 'FEATURE_DISABLED',
             feature: targetFeatureKey,
@@ -1534,12 +1680,46 @@ router.put('/:id', authenticateToken, async (req: AuthRequest, res: any) => {
         ? resolveSaleHasCover(req.body.hasCover ?? existing.hasCover, product !== undefined ? String(product).trim() : existing.product)
         : undefined;
 
+    if (!compFeaturesPut.features.estoqueCapas) {
+      const explicitCoverReq =
+        req.body.hasCover === true || req.body.hasCover === 'true' || req.body.hasCover === 1;
+      const prodStr = product !== undefined ? String(product).toLowerCase() : '';
+      const mentionsCapa = /\bcapa\b/i.test(prodStr) && !prodStr.includes('sem capa');
+      if (explicitCoverReq || mentionsCapa) {
+        return res.status(403).json({
+          code: 'FEATURE_DISABLED',
+          feature: 'estoqueCapas',
+          error: 'Funcionalidade "Estoque de Capas" desabilitada no plano da empresa.',
+        });
+      }
+    }
+
+    if (parsedValue !== undefined && !isManager) {
+      const opCfgPut = await getCompanyOperationalConfig(companyId);
+      const putQty = Math.max(1, Math.round(Number(req.body.bookQuantity ?? existing.bookQuantity ?? 1)));
+      const putPolicy = evaluateSalePricePolicy({
+        saleValueReais: parsedValue,
+        bookQuantity: putQty,
+        priceOverrideApproved: false,
+        operationalConfig: opCfgPut,
+      });
+      if (putPolicy.shouldBlock) {
+        return res.status(400).json({
+          code: putPolicy.minimumPriceBlocked ? 'MINIMUM_BOOK_PRICE_NOT_MET' : 'DISCOUNT_LIMIT_EXCEEDED',
+          error: putPolicy.priceDivergenceDetail || 'Valor abaixo do mínimo permitido pela empresa.',
+        });
+      }
+    }
+
     let updated = await prisma.sale.update({
       where: { id },
       data: {
         ...(parsedValue !== undefined && { value: parsedValue }),
         ...(product !== undefined && { product: String(product).trim() }),
-        ...(nextHasCover !== undefined && { hasCover: nextHasCover }),
+        ...(nextHasCover !== undefined && { hasCover: compFeaturesPut.features.estoqueCapas ? nextHasCover : false }),
+        ...(req.body.bookQuantity !== undefined && {
+          bookQuantity: Math.max(1, Math.min(100, Math.round(Number(req.body.bookQuantity) || 1))),
+        }),
         ...(status !== undefined && { status: status as string }),
         ...(paymentStatus !== undefined && { paymentStatus: paymentStatus as string }),
         ...(fichaNumber !== undefined && { fichaNumber: String(fichaNumber).trim() }),
@@ -2040,8 +2220,9 @@ router.get('/metrics', authenticateToken, async (req: AuthRequest, res: any) => 
     const companyId = req.user?.companyId;
     if (!companyId) return res.status(403).json({ error: 'Empresa não identificada' });
 
+    const metricsOpCfg = await getCompanyOperationalConfig(companyId);
     const sales = await prisma.sale.findMany({
-      where: { companyId, receiptUrl: { not: null } },
+      where: buildConfirmedSaleWhere(companyId, metricsOpCfg.requireSaleReceiptPhoto !== false),
       include: {
         seller: {
           select: { name: true }
@@ -3219,26 +3400,43 @@ router.post('/:id/refund-or-cancel', authenticateToken, requireCompanyFeature('e
           }
         }
 
-        // Verifica se a comissão já foi contabilizada/fechada para evitar dupla cobrança no fechamento aberto do mesmo dia
-        const saleYmd = getSaoPauloYmd(new Date(sale.date));
-        const nowYmd = getSaoPauloYmd(now);
-        const saleDayStart = new Date(`${saleYmd}T00:00:00.000-03:00`);
-        const saleDayEnd = new Date(`${saleYmd}T23:59:59.999-03:00`);
+        // Verifica se a comissão já foi contabilizada/fechada para evitar dupla cobrança
+        // Em empresas MONTHLY, somente gera débito de comissão se a venda pertencer a um ciclo mensal JÁ FECHADO.
+        const adjOpCfg = await getCompanyOperationalConfig(effectiveCompanyId, tx as any);
+        let commissionAlreadyAccounted = false;
+        if (adjOpCfg.closingMode === 'MONTHLY') {
+          const closedMonthlyCycle = await tx.monthlyStaffClosing.findFirst({
+            where: {
+              companyId: effectiveCompanyId,
+              userId: sale.sellerId,
+              status: 'CLOSED',
+              cycleStartDate: { lte: sale.date },
+              cycleEndDate: { gte: sale.date },
+            },
+            select: { id: true },
+          });
+          commissionAlreadyAccounted = Boolean(closedMonthlyCycle || paidInstallmentRefundCents > 0);
+        } else {
+          const saleYmd = getSaoPauloYmd(new Date(sale.date));
+          const nowYmd = getSaoPauloYmd(now);
+          const saleDayStart = new Date(`${saleYmd}T00:00:00.000-03:00`);
+          const saleDayEnd = new Date(`${saleYmd}T23:59:59.999-03:00`);
 
-        const closingForSaleDay = await tx.dailyClosing.findFirst({
-          where: {
-            sellerId: sale.sellerId,
-            date: { gte: saleDayStart, lte: saleDayEnd },
-          },
-          select: { id: true },
-        });
+          const closingForSaleDay = await tx.dailyClosing.findFirst({
+            where: {
+              sellerId: sale.sellerId,
+              date: { gte: saleDayStart, lte: saleDayEnd },
+            },
+            select: { id: true },
+          });
 
-        const commissionAlreadyAccounted = Boolean(
-          closingForSaleDay ||
-            saleYmd < nowYmd ||
-            sale.client?.cityClosedAt != null ||
-            paidInstallmentRefundCents > 0
-        );
+          commissionAlreadyAccounted = Boolean(
+            closingForSaleDay ||
+              saleYmd < nowYmd ||
+              sale.client?.cityClosedAt != null ||
+              paidInstallmentRefundCents > 0
+          );
+        }
 
         const adjustmentId = uuidv4();
         const ref = sale.fichaNumber || `VND-${String(sale.id).slice(0, 8).toUpperCase()}`;
@@ -3445,6 +3643,235 @@ router.post('/:id/refund-or-cancel', authenticateToken, requireCompanyFeature('e
     }
     console.error('[SALES] Erro ao processar estorno/cancelamento:', error);
     return res.status(500).json({ error: 'Erro interno ao processar estorno/cancelamento da venda.' });
+  }
+});
+
+// ============================================================================
+// ETAPA 69 — EXCEÇÃO DE PREÇO MÍNIMO (ONLINE + PIN OFFLINE DE 6 DÍGITOS)
+// ============================================================================
+
+router.post('/price-override/request', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const companyId = req.user?.companyId;
+    const sellerId = req.user?.id;
+    if (!companyId || !sellerId) {
+      return res.status(403).json({ error: 'Empresa ou usuário não identificado.' });
+    }
+
+    const clientId = String(req.body?.clientId || '').trim();
+    const bookQuantity = Math.max(1, Math.min(100, Math.round(Number(req.body?.bookQuantity ?? req.body?.quantity ?? 1))));
+    const rawVal = Number(req.body?.requestedValueCents ?? Math.round(Number(req.body?.requestedValue ?? req.body?.value ?? 0) * 100));
+    const reason = String(req.body?.reason || '').trim();
+
+    if (!clientId) return res.status(400).json({ error: 'clientId é obrigatório.' });
+    if (!Number.isFinite(rawVal) || rawVal <= 0) {
+      return res.status(400).json({ error: 'Valor solicitado deve ser maior que zero.' });
+    }
+    if (reason.length < 3) {
+      return res.status(400).json({ error: 'Informe o motivo da solicitação de exceção (mín. 3 caracteres).' });
+    }
+
+    const client = await prisma.client.findFirst({
+      where: { id: clientId, companyId },
+      select: { id: true, name: true, visibleCode: true, sequenceNumber: true },
+    });
+    if (!client) {
+      return res.status(404).json({ error: 'Ficha não encontrada na sua empresa.' });
+    }
+
+    const opCfg = await getCompanyOperationalConfig(companyId);
+    const minUnitCents = opCfg.minBookSalePriceCents || 0;
+    const minimumRequiredCents = minUnitCents * bookQuantity;
+
+    const requestRow = await prisma.salePriceOverrideRequest.create({
+      data: {
+        companyId,
+        clientId: client.id,
+        sellerId,
+        bookQuantity,
+        requestedValueCents: Math.round(rawVal),
+        minimumRequiredCents,
+        reason,
+        status: 'PENDING',
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      },
+    });
+
+    const seller = await prisma.user.findUnique({ where: { id: sellerId }, select: { name: true } });
+    const admins = await prisma.user.findMany({
+      where: { companyId, active: true, role: { in: ['ADMIN', 'COMPANY_ADMIN', 'SUPERVISOR'] } },
+      select: { id: true },
+    });
+    const fichaRef = client.visibleCode || client.sequenceNumber || client.id.slice(0, 8);
+    for (const adm of admins) {
+      await prisma.notification
+        .create({
+          data: {
+            companyId,
+            senderId: sellerId,
+            recipientId: adm.id,
+            title: `Liberação de Preço • Ficha ${fichaRef}`,
+            message: `${seller?.name || 'Vendedor'} pediu liberação para vender ${bookQuantity}x por R$ ${(rawVal / 100).toFixed(2)} (mín. R$ ${(minimumRequiredCents / 100).toFixed(2)}). Motivo: ${reason}`,
+            type: 'PRICE_OVERRIDE_REQUEST',
+            status: 'UNREAD',
+            actionData: { requestId: requestRow.id, clientId: client.id },
+          },
+        })
+        .catch(() => {});
+    }
+
+    return res.status(201).json({ request: requestRow });
+  } catch (error: any) {
+    console.error('[SALES] Erro ao solicitar liberação de preço:', error);
+    return res.status(500).json({ error: error.message || 'Falha ao solicitar liberação de preço.' });
+  }
+});
+
+router.get('/price-override/requests', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const companyId = req.user?.companyId;
+    if (!companyId) return res.status(403).json({ error: 'Empresa não identificada.' });
+
+    const isManager = SALE_MANAGER_ROLES.includes(String(req.user?.role || '').toUpperCase());
+    const statusParam = String(req.query.status || '').trim().toUpperCase();
+    const clientIdParam = String(req.query.clientId || '').trim();
+
+    const rows = await prisma.salePriceOverrideRequest.findMany({
+      where: {
+        companyId,
+        ...(!isManager ? { sellerId: req.user!.id } : {}),
+        ...(statusParam && ['PENDING', 'APPROVED', 'REJECTED', 'CONSUMED'].includes(statusParam)
+          ? { status: statusParam }
+          : {}),
+        ...(clientIdParam ? { clientId: clientIdParam } : {}),
+      },
+      include: {
+        seller: { select: { id: true, name: true, role: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+
+    const clientIds = Array.from(new Set(rows.map((r) => r.clientId)));
+    const clients = clientIds.length
+      ? await prisma.client.findMany({
+          where: { id: { in: clientIds }, companyId },
+          select: { id: true, name: true, visibleCode: true, sequenceNumber: true, city: true },
+        })
+      : [];
+    const clientMap = new Map(clients.map((c) => [c.id, c]));
+
+    return res.json({
+      requests: rows.map((r) => ({
+        ...r,
+        client: clientMap.get(r.clientId) || null,
+      })),
+    });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message || 'Falha ao listar solicitações de preço.' });
+  }
+});
+
+router.post('/price-override/:id/review', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const companyId = req.user?.companyId;
+    if (!companyId || !SALE_MANAGER_ROLES.includes(String(req.user?.role || '').toUpperCase())) {
+      return res.status(403).json({ error: 'Apenas administradores podem aprovar ou recusar exceções de preço.' });
+    }
+    const id = String(req.params.id || '').trim();
+    const decision = String(req.body?.decision || '').trim().toUpperCase();
+    if (!['APPROVED', 'REJECTED'].includes(decision)) {
+      return res.status(400).json({ error: 'decision deve ser APPROVED ou REJECTED.' });
+    }
+
+    const existing = await prisma.salePriceOverrideRequest.findFirst({
+      where: { id, companyId },
+    });
+    if (!existing) return res.status(404).json({ error: 'Solicitação não encontrada.' });
+    if (existing.status !== 'PENDING') {
+      return res.status(409).json({ error: `Solicitação já processada (${existing.status}).` });
+    }
+
+    const admin = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } });
+    const adminName = admin?.name || 'Administrador';
+    const rejectionReason =
+      decision === 'REJECTED'
+        ? String(req.body?.rejectionReason || req.body?.reason || 'Recusado pela administração').trim()
+        : null;
+
+    const updated = await prisma.salePriceOverrideRequest.update({
+      where: { id: existing.id },
+      data: {
+        status: decision,
+        approvedByUserId: req.user!.id,
+        approvedByName: adminName,
+        approvedAt: new Date(),
+        rejectionReason,
+      },
+    });
+
+    await recordOperationalAuditEvent({
+      companyId,
+      category: 'DISCOUNT',
+      action: decision === 'APPROVED' ? 'SALE_PRICE_OVERRIDE_APPROVED' : 'SALE_PRICE_OVERRIDE_REJECTED',
+      entityType: 'SalePriceOverrideRequest',
+      entityReference: `OVR-${updated.id.slice(0, 8)}`,
+      entityId: updated.id,
+      newValues: {
+        clientId: updated.clientId,
+        sellerId: updated.sellerId,
+        bookQuantity: updated.bookQuantity,
+        requestedValueCents: updated.requestedValueCents,
+        decision,
+      },
+      reason: rejectionReason || updated.reason,
+      authorUserId: req.user!.id,
+      authorName: adminName,
+      authorRole: req.user!.role || 'ADMIN',
+      ipAddress: (req.ip || null) as string | null,
+    });
+
+    return res.json({ request: updated });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message || 'Falha ao revisar solicitação de preço.' });
+  }
+});
+
+router.post('/price-override/generate-pin', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const companyId = req.user?.companyId;
+    if (!companyId || !SALE_MANAGER_ROLES.includes(String(req.user?.role || '').toUpperCase())) {
+      return res.status(403).json({ error: 'Apenas administradores podem gerar PIN de liberação de preço.' });
+    }
+
+    const fichaCodeOrClientId = String(
+      req.body?.fichaCode || req.body?.visibleCode || req.body?.sequenceNumber || req.body?.clientId || ''
+    ).trim();
+    const bookQuantity = Math.max(1, Math.min(100, Math.round(Number(req.body?.bookQuantity ?? req.body?.quantity ?? 1))));
+    const authorizedValueCents =
+      req.body?.authorizedValueCents !== undefined
+        ? Math.round(Number(req.body.authorizedValueCents))
+        : Math.round(Number(req.body?.authorizedValue ?? req.body?.value ?? 0) * 100);
+    const reason = String(req.body?.reason || 'Exceção autorizada pela administração').trim();
+
+    const admin = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } });
+    const result = await generateAdminOfflinePin({
+      companyId,
+      fichaCodeOrClientId,
+      bookQuantity,
+      authorizedValueCents,
+      reason,
+      adminUserId: req.user!.id,
+      adminName: admin?.name || 'Administrador',
+      ipAddress: (req.ip || null) as string | null,
+    });
+
+    return res.status(201).json(result);
+  } catch (error: any) {
+    if (error?.status) {
+      return res.status(error.status).json({ error: error.message });
+    }
+    return res.status(500).json({ error: error.message || 'Falha ao gerar PIN offline.' });
   }
 });
 

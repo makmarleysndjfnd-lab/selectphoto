@@ -5,6 +5,8 @@ import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
 import { translatePaymentMethodPt } from '../services/buyerConfirmationService';
 import { getOpenAdvancesStatsSummary } from '../services/staffAdvanceService';
 import { getSaleNetValue, isSaleCancelled } from '../utils/saleNetHelper';
+import { getCompanyOperationalConfig } from '../services/companyOperationalConfigService';
+import { buildConfirmedSaleWhere } from '../utils/confirmedSaleFilter';
 
 const router = Router();
 
@@ -27,14 +29,13 @@ router.get('/books', authenticateToken, requireCompanyFeature('estatisticasBi'),
     const companyId = req.user?.companyId;
     if (!companyId) return res.status(403).json({ error: 'Sem empresa associada' });
 
+    const statsOpCfg = await getCompanyOperationalConfig(companyId);
     const { from, to, city, event } = req.query;
     const dateFilter: any = {};
     if (from) dateFilter.gte = new Date(from as string);
     if (to) dateFilter.lte = new Date(to as string);
     const saleWhere: any = {
-      companyId,
-      receiptUrl: { not: null },
-      saleStatus: { not: 'CANCELLED' },
+      ...buildConfirmedSaleWhere(companyId, statsOpCfg.requireSaleReceiptPhoto !== false),
     };
     if (Object.keys(dateFilter).length) saleWhere.date = dateFilter;
     if (city && String(city).trim()) saleWhere.city = String(city).trim();
@@ -514,7 +515,11 @@ router.get('/books', authenticateToken, requireCompanyFeature('estatisticasBi'),
     let allEvents: any[] = [];
     let allBatches: any[] = [];
     try {
-      allCities = await prisma.sale.findMany({ where: { companyId, receiptUrl: { not: null } }, select: { city: true }, distinct: ['city'] });
+      allCities = await prisma.sale.findMany({
+        where: buildConfirmedSaleWhere(companyId, statsOpCfg.requireSaleReceiptPhoto !== false),
+        select: { city: true },
+        distinct: ['city'],
+      });
       const clientsWithEvents = await prisma.client.findMany({ where: { companyId }, select: { event: true } });
       allEvents = Array.from(new Set(clientsWithEvents.map(c => c.event).filter(Boolean)));
       allBatches = await prisma.bookBatch.findMany({ where: { companyId }, select: { id: true, name: true } });

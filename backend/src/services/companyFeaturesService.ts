@@ -1,6 +1,11 @@
 import { prisma } from './prisma';
 
-export type CompanyPlanPreset = 'FULL' | 'SOLO_SELLER' | 'SIMPLE_SALES' | 'CUSTOM';
+export type CompanyPlanPreset =
+  | 'FULL'
+  | 'SOLO_SELLER'
+  | 'SIMPLE_SALES'
+  | 'MONTHLY_COMMISSION'
+  | 'CUSTOM';
 
 export type CompanyFeatureCategory =
   | 'ESTOQUE_FLUXO'
@@ -474,6 +479,58 @@ export const SIMPLE_SALES_PRESET_FLAGS: Readonly<CompanyFeatureFlags> = Object.f
   prospectosRoi: false,
 });
 
+export const MONTHLY_COMMISSION_PRESET_FLAGS: Readonly<CompanyFeatureFlags> = Object.freeze({
+  // Grupo A (sem capas e sem rebolo por padrão; mantém fotógrafo, rotas, virgem e QR intactos)
+  moduloFotografo: true,
+  rotasLotes: true,
+  estoqueVirgem: true,
+  rebolo: false,
+  estoqueCapas: false,
+  trocaBooks: true,
+  naoVenda: true,
+  conferenciaQrBase: true,
+  roteiroInteligente: true,
+
+  // Grupo B (maquininha integrada + pagamentos completos + crediário opcional no padrão Hiper)
+  pagamentoDinheiro: true,
+  pagamentoPix: true,
+  pagamentoDebito: true,
+  pagamentoCredito: true,
+  pagamentoMisto: true,
+  crediario: true,
+  boletosAsaas: true,
+  renegociacao: true,
+  serasa: true,
+  conferenciaQrVenda: true,
+  estornoVendas: true,
+
+  // Grupo C (fechamento diário simples p/ repasse de espécie + fechamento mensal + vales assinados)
+  saudeEmpresa: true,
+  estatisticasBi: true,
+  fechamentoDiario: true,
+  comissoes: true,
+  valesPendencias: true,
+  funcionariosEquipes: true,
+  frotaVeiculos: true,
+  checklistFrota: true,
+  custosViagem: true,
+  agendaLembretes: true,
+  radarEventosIa: true,
+  prospectosRoi: true,
+});
+
+export const MONTHLY_COMMISSION_OPERATIONAL_DEFAULTS = Object.freeze({
+  closingMode: 'MONTHLY' as const,
+  closingCycleDay: 1,
+  requireSaleReceiptPhoto: false,
+  minBookSalePriceEnabled: true,
+  minBookSalePriceCents: 30000,
+  requireAdvanceSignature: true,
+  autoDeductAdvancesOnClosing: true,
+  showMonthlyExtractToStaff: true,
+  enableBaseSalaryField: false,
+});
+
 export const COMPANY_PLAN_PRESETS: Record<
   Exclude<CompanyPlanPreset, 'CUSTOM'>,
   {
@@ -488,6 +545,13 @@ export const COMPANY_PLAN_PRESETS: Record<
     labelPtBr: 'Completa (Full)',
     descriptionPtBr: 'Todas as 32 funcionalidades ativas: fotógrafos, rotas, virgem, rebolo, equipe, frota, crediário/Asaas e IA.',
     flags: FULL_PRESET_FLAGS,
+  },
+  MONTHLY_COMMISSION: {
+    code: 'MONTHLY_COMMISSION',
+    labelPtBr: 'Mensal / Comissionado & Vale (Modelo Fox)',
+    descriptionPtBr:
+      'Fechamento mensal com dia de corte editável, sem capas, foto opcional de respaldo na venda, trava mínima R$ 300 × qtd com liberação Admin, Vale Funcionário assinado e PDFs 365 dias.',
+    flags: MONTHLY_COMMISSION_PRESET_FLAGS,
   },
   SOLO_SELLER: {
     code: 'SOLO_SELLER',
@@ -512,6 +576,7 @@ function flagsEqual(a: CompanyFeatureFlags, b: Readonly<CompanyFeatureFlags>): b
 
 export function deducePlanPreset(flags: CompanyFeatureFlags): CompanyPlanPreset {
   if (flagsEqual(flags, FULL_PRESET_FLAGS)) return 'FULL';
+  if (flagsEqual(flags, MONTHLY_COMMISSION_PRESET_FLAGS)) return 'MONTHLY_COMMISSION';
   if (flagsEqual(flags, SOLO_SELLER_PRESET_FLAGS)) return 'SOLO_SELLER';
   if (flagsEqual(flags, SIMPLE_SALES_PRESET_FLAGS)) return 'SIMPLE_SALES';
   return 'CUSTOM';
@@ -534,7 +599,7 @@ export function normalizeAndValidateCompanyFeatures(
   baseFlags?: CompanyFeatureFlags | null
 ): ResolvedCompanyFeatures {
   const rawPreset = typeof inputPreset === 'string' ? inputPreset.trim().toUpperCase() : '';
-  const validPreset = (['FULL', 'SOLO_SELLER', 'SIMPLE_SALES', 'CUSTOM'] as const).includes(
+  const validPreset = (['FULL', 'MONTHLY_COMMISSION', 'SOLO_SELLER', 'SIMPLE_SALES', 'CUSTOM'] as const).includes(
     rawPreset as CompanyPlanPreset
   )
     ? (rawPreset as CompanyPlanPreset)
@@ -543,6 +608,8 @@ export function normalizeAndValidateCompanyFeatures(
   let seed: CompanyFeatureFlags;
   if (validPreset === 'FULL') {
     seed = { ...FULL_PRESET_FLAGS };
+  } else if (validPreset === 'MONTHLY_COMMISSION') {
+    seed = { ...MONTHLY_COMMISSION_PRESET_FLAGS };
   } else if (validPreset === 'SOLO_SELLER') {
     seed = { ...SOLO_SELLER_PRESET_FLAGS };
   } else if (validPreset === 'SIMPLE_SALES') {

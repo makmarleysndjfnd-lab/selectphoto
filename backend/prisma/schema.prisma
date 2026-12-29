@@ -55,7 +55,7 @@ model Company {
   asaasMonthlyLimitCalls  Int       @default(500)
 
   // Etapa 59: Módulos Personalizáveis por Empresa (Feature Flags & Presets)
-  planPreset              String    @default("FULL") // FULL | SOLO_SELLER | SIMPLE_SALES | CUSTOM
+  planPreset              String    @default("FULL") // FULL | SOLO_SELLER | SIMPLE_SALES | MONTHLY_COMMISSION | CUSTOM
   featureFlags            Json?     // null ou chaves ausentes assumem true (100% retrocompatível)
 
   users                User[]
@@ -111,6 +111,11 @@ model Company {
   apiUsageLogs                 ApiUsageLog[]
   eventSearchConfig            CompanyEventSearchConfig?
   operationalConfig            CompanyOperationalConfig?
+  salePriceOverrideRequests    SalePriceOverrideRequest[]
+  dailyCashRepasseProofs       DailyCashRepasseProof[]
+  monthlyStaffClosings         MonthlyStaffClosing[]
+  monthlyClosingAdjustments    MonthlyClosingAdjustment[]
+  storedFinancialPdfs          StoredFinancialPdf[]
 }
 
 model Team {
@@ -154,6 +159,7 @@ model User {
   customVirginCommissionPercent            Float?
   customReboloCommissionPercent            Float?
   customCreditInstallmentCommissionPercent Float?
+  baseSalaryCents                          Int?
   personalAppointments    PersonalAppointment[]
   salesType               String?
   company                 Company?                       @relation(fields: [companyId], references: [id])
@@ -223,6 +229,11 @@ model User {
   staffAdvancesOwned          StaffAdvanceEntry[]            @relation("StaffAdvanceOwner")
   staffAdvancesCreated        StaffAdvanceEntry[]            @relation("StaffAdvanceCreator")
   saleAdjustmentsCreated      SaleAdjustment[]               @relation("SaleAdjustmentsCreated")
+  salePriceOverrideRequests   SalePriceOverrideRequest[]     @relation("PriceOverrideSeller")
+  dailyCashRepasseProofs      DailyCashRepasseProof[]        @relation("CashRepasseSeller")
+  monthlyStaffClosings        MonthlyStaffClosing[]          @relation("MonthlyStaffClosingUser")
+  monthlyClosingAdjustments   MonthlyClosingAdjustment[]     @relation("MonthlyClosingAdjustmentUser")
+  storedFinancialPdfs         StoredFinancialPdf[]           @relation("StoredFinancialPdfUser")
   sellerBlocked               Boolean                        @default(false)
   sellerBlockedReason         String?
   sellerBlockedAt             DateTime?
@@ -435,6 +446,10 @@ model Sale {
   appliedCommissionPercent Float?
   priceDivergenceAlert     Boolean  @default(false)
   priceDivergenceDetail    String?  @db.Text
+  bookQuantity             Int      @default(1)
+  priceOverrideApprovedById String?
+  priceOverrideReason      String?
+  priceOverridePinUsed     Boolean  @default(false)
   company            Company?         @relation(fields: [companyId], references: [id])
   client             Client           @relation(fields: [clientId], references: [id])
   seller             User             @relation(fields: [sellerId], references: [id])
@@ -1971,30 +1986,42 @@ model CreditNegativationRecord {
 }
 
 model StaffAdvanceEntry {
-  id               String    @id @default(uuid())
-  companyId        String
-  userId           String
-  profileRole      String    // SELLER | PHOTOGRAPHER
-  category         String    // CLOSING_SHORTFALL | PERSONAL_ADVANCE | ROUTE_ADVANCE | ADJUSTMENT_DIVERGENCE | TRIP_EVENT_ADVANCE | ROUTE_EXPENSE | SETTLEMENT
-  direction        String    // DEBIT | CREDIT
-  amountCents      Int
-  dueDate          DateTime?
-  notes            String?
-  receiptUrl       String?
-  signatureBase64  String?
-  batchId          String?
-  closingReference String?
-  createdById      String?
-  createdAt        DateTime  @default(now())
+  id                    String    @id @default(uuid())
+  companyId             String
+  userId                String
+  profileRole           String    // SELLER | PHOTOGRAPHER | STAFF
+  category              String    // CLOSING_SHORTFALL | PERSONAL_ADVANCE | ROUTE_ADVANCE | ADJUSTMENT_DIVERGENCE | TRIP_EVENT_ADVANCE | ROUTE_EXPENSE | SALARY_ADVANCE | CASH_DRAWER_WITHDRAWAL | SALARY_PAYROLL_DEDUCTION | SETTLEMENT
+  direction             String    // DEBIT | CREDIT
+  amountCents           Int
+  status                String    @default("APPROVED") // APPROVED | PENDING_ADMIN_APPROVAL | PENDING_STAFF_SIGNATURE | REJECTED | CANCELLED
+  originMode            String    @default("ADMIN_IN_PERSON") // ADMIN_IN_PERSON | ADMIN_REMOTE_SIGNATURE | STAFF_REQUEST | CASH_REPASSE_CONVERSION
+  dueDate               DateTime?
+  notes                 String?
+  receiptUrl            String?
+  signatureBase64       String?   @db.Text
+  signedAt              DateTime?
+  signedByUserId        String?
+  signedIp              String?
+  approvedByUserId      String?
+  approvedAt            DateTime?
+  rejectionReason       String?
+  monthlyStaffClosingId String?
+  pdfDocumentId         String?
+  batchId               String?
+  closingReference      String?
+  createdById           String?
+  createdAt             DateTime  @default(now())
 
-  company        Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  user           User            @relation("StaffAdvanceOwner", fields: [userId], references: [id], onDelete: Cascade)
-  createdBy      User?           @relation("StaffAdvanceCreator", fields: [createdById], references: [id], onDelete: SetNull)
-  batch          BookBatch?      @relation(fields: [batchId], references: [id], onDelete: SetNull)
-  saleAdjustment SaleAdjustment? @relation("SaleAdjustmentAdvance")
+  company             Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user                User                 @relation("StaffAdvanceOwner", fields: [userId], references: [id], onDelete: Cascade)
+  createdBy           User?                @relation("StaffAdvanceCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  batch               BookBatch?           @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  monthlyStaffClosing MonthlyStaffClosing? @relation(fields: [monthlyStaffClosingId], references: [id], onDelete: SetNull)
+  saleAdjustment      SaleAdjustment?      @relation("SaleAdjustmentAdvance")
 
   @@index([companyId, profileRole, userId])
   @@index([companyId, userId, createdAt])
+  @@index([companyId, status])
   @@index([closingReference])
   @@unique([companyId, closingReference, direction])
 }
@@ -2091,6 +2118,15 @@ model CompanyOperationalConfig {
   batchReturnAlertEnabled          Boolean  @default(true)
   maxBatchReturnDays               Int?     @default(15)
   maxSimultaneousBooksPerSeller    Int?
+  closingMode                      String   @default("DAILY") // DAILY | MONTHLY
+  closingCycleDay                  Int      @default(1) // 1..28 ou 0 (último dia do mês)
+  requireSaleReceiptPhoto          Boolean  @default(true)
+  minBookSalePriceEnabled          Boolean  @default(false)
+  minBookSalePriceCents            Int?
+  requireAdvanceSignature          Boolean  @default(false)
+  autoDeductAdvancesOnClosing      Boolean  @default(false)
+  showMonthlyExtractToStaff        Boolean  @default(true)
+  enableBaseSalaryField            Boolean  @default(false)
   whatsappCreditCollectionTemplate String?  @db.Text
   whatsappAdvanceNoticeTemplate    String?  @db.Text
   whatsappPostSaleTemplate         String?  @db.Text
@@ -2099,6 +2135,161 @@ model CompanyOperationalConfig {
   createdAt                        DateTime @default(now())
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+}
+
+model SalePriceOverrideRequest {
+  id                   String    @id @default(uuid())
+  companyId            String
+  clientId             String
+  sellerId             String
+  bookQuantity         Int       @default(1)
+  requestedValueCents  Int
+  minimumRequiredCents Int
+  reason               String
+  status               String    @default("PENDING") // PENDING | APPROVED | REJECTED | CONSUMED
+  approvedByUserId     String?
+  approvedByName       String?
+  approvedAt           DateTime?
+  rejectionReason      String?
+  pinCodeHash          String?
+  saleId               String?
+  expiresAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  seller  User    @relation("PriceOverrideSeller", fields: [sellerId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, status, createdAt])
+  @@index([companyId, clientId, sellerId, status])
+}
+
+model DailyCashRepasseProof {
+  id                     String    @id @default(uuid())
+  companyId              String
+  sellerId               String
+  referenceDate          String    // YYYY-MM-DD (BRT)
+  expectedCashCents      Int
+  transferredCents       Int
+  retainedAsAdvanceCents Int       @default(0)
+  receiptUrl             String?
+  notes                  String?
+  status                 String    @default("PENDING_REVIEW") // PENDING_REVIEW | APPROVED | REJECTED
+  reviewedByUserId       String?
+  reviewedByName         String?
+  reviewedAt             DateTime?
+  rejectionReason        String?
+  advanceEntryId         String?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  seller  User    @relation("CashRepasseSeller", fields: [sellerId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, sellerId, referenceDate])
+  @@index([companyId, status, createdAt])
+}
+
+model MonthlyStaffClosing {
+  id                    String    @id @default(uuid())
+  companyId             String
+  userId                String
+  profileRole           String    // SELLER | PHOTOGRAPHER | SUPERVISOR | STAFF
+  cycleKey              String    // Ex: 2026-12-10_2027-01-09
+  cycleStartDate        DateTime
+  cycleEndDate          DateTime
+  closingCycleDay       Int       @default(1)
+  status                String    @default("CLOSED") // CLOSED | REOPENED
+  salesCount            Int       @default(0)
+  totalSalesCents       Int       @default(0)
+  cashSalesCents        Int       @default(0)
+  nonCashSalesCents     Int       @default(0)
+  grossCommissionCents  Int       @default(0)
+  baseSalaryCents       Int       @default(0)
+  bonusesCents          Int       @default(0)
+  extraDeductionsCents  Int       @default(0)
+  advancesDeductedCents Int       @default(0)
+  netPayoutCents        Int       @default(0)
+  carryoverDebtCents    Int       @default(0)
+  notes                 String?   @db.Text
+  paymentNote           String?
+  closedByUserId        String?
+  closedByName          String?
+  closedAt              DateTime  @default(now())
+  pdfDocumentId         String?
+  idempotencyKey        String?   @unique
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  company     Company                    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user        User                       @relation("MonthlyStaffClosingUser", fields: [userId], references: [id], onDelete: Cascade)
+  advances    StaffAdvanceEntry[]
+  adjustments MonthlyClosingAdjustment[]
+
+  @@unique([companyId, userId, cycleKey])
+  @@index([companyId, cycleKey])
+  @@index([companyId, userId, cycleStartDate])
+}
+
+model MonthlyClosingAdjustment {
+  id                    String    @id @default(uuid())
+  companyId             String
+  userId                String
+  cycleKey              String
+  monthlyStaffClosingId String?
+  type                  String    // DEDUCTION | BONUS
+  category              String    // TRAFFIC_FINE | VEHICLE_DAMAGE | MATERIAL_LOSS | ABSENCE | OTHER_DEDUCTION | GOAL_BONUS | ALLOWANCE | OTHER_BONUS
+  description           String
+  occurrenceDate        DateTime  @default(now())
+  amountCents           Int
+  attachmentUrl         String?
+  requiresSignature     Boolean   @default(true)
+  status                String    @default("PENDING_STAFF_SIGNATURE") // PENDING_STAFF_SIGNATURE | SIGNED | CANCELLED
+  signatureBase64       String?   @db.Text
+  signedAt              DateTime?
+  signedByUserId        String?
+  signedIp              String?
+  pdfDocumentId         String?
+  createdById           String?
+  createdByName         String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  company             Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user                User                 @relation("MonthlyClosingAdjustmentUser", fields: [userId], references: [id], onDelete: Cascade)
+  monthlyStaffClosing MonthlyStaffClosing? @relation(fields: [monthlyStaffClosingId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, userId, cycleKey])
+  @@index([companyId, status, createdAt])
+}
+
+model StoredFinancialPdf {
+  id            String   @id @default(uuid())
+  companyId     String
+  userId        String?
+  documentType  String   // ADVANCE_RECEIPT | OCCURRENCE_DEDUCTION | MONTHLY_CLOSING | DEBT_SETTLEMENT
+  referenceId   String?
+  title         String
+  employeeName  String
+  referenceDate DateTime @default(now())
+  amountCents   Int?
+  storageKey    String?
+  storageUrl    String?
+  pdfBase64     String?  @db.Text
+  metadata      Json?
+  sha256        String?
+  sizeBytes     Int      @default(0)
+  createdById   String?
+  createdAt     DateTime @default(now())
+  expiresAt     DateTime
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user    User?   @relation("StoredFinancialPdfUser", fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, referenceDate])
+  @@index([companyId, userId, referenceDate])
+  @@index([companyId, documentType, referenceDate])
+  @@index([expiresAt])
 }
 
 

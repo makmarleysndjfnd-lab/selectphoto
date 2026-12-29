@@ -2,6 +2,7 @@ import express, { Response } from 'express';
 import { prisma } from '../services/prisma';
 import { authenticateToken, AuthRequest, requireAdminOrSupervisor } from '../middleware/authMiddleware';
 import { requireCompanyFeature } from '../middleware/companyFeatureMiddleware';
+import { buildConfirmedSaleWhere } from '../utils/confirmedSaleFilter';
 import {
   resolveSellerCommissionRate,
   resolveHistoricalSaleCommissionRate,
@@ -545,12 +546,12 @@ router.get('/health', authenticateToken, requireAdminOrSupervisor, requireCompan
       return;
     }
 
+    const healthOpCfg = userCompanyId ? await getCompanyOperationalConfig(userCompanyId) : null;
     const sales = await prisma.sale.findMany({
-      where: {
-        companyId: userCompanyId,
-        receiptUrl: { not: null },
-        saleStatus: { not: 'CANCELLED' },
-      },
+      where: buildConfirmedSaleWhere(
+        userCompanyId,
+        healthOpCfg ? healthOpCfg.requireSaleReceiptPhoto !== false : true
+      ),
       include: {
         seller: { select: { name: true } },
         creditAgreement: true,

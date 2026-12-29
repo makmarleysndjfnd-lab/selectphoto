@@ -21,6 +21,7 @@ import {
   getCompanyAdvanceConfig,
   settleAdvance,
 } from '../services/staffAdvanceService';
+import { buildConfirmedSaleWhere, isSaleConfirmedForCompany } from '../utils/confirmedSaleFilter';
 
 const router = Router();
 
@@ -128,7 +129,8 @@ interface CityPreviewCalculations {
 function calculateCityClosingStats(
   trimmedCity: string,
   clients: any[],
-  sellerId: string
+  sellerId: string,
+  requireReceiptPhoto = true
 ): CityPreviewCalculations {
   const totalClients = clients.length;
   const openClients = clients.filter((c) => c.cityClosedAt === null);
@@ -152,7 +154,9 @@ function calculateCityClosingStats(
     const sellerSales = (c.sales || []).filter(
       (s: any) => s.sellerId === sellerId && !isSaleCancelled(s)
     );
-    const validFinishedSale = sellerSales.find((s: any) => Boolean(s.receiptUrl));
+    const validFinishedSale = sellerSales.find((s: any) =>
+      isSaleConfirmedForCompany(s, requireReceiptPhoto)
+    );
 
     if (isOpen) {
       if (c.outcomeStatus === 'PENDING') {
@@ -175,12 +179,14 @@ function calculateCityClosingStats(
       if (isOpen) {
         totalSalesValue += getSaleNetValue(validFinishedSale);
       }
-      // Vendas antigas/incompletas nesta mesma ficha são legados ignorados
-      const legacyWithoutReceipt = sellerSales.filter((s: any) => !s.receiptUrl && s.id !== validFinishedSale.id);
+      const legacyWithoutReceipt = sellerSales.filter(
+        (s: any) => !isSaleConfirmedForCompany(s, requireReceiptPhoto) && s.id !== validFinishedSale.id
+      );
       ignoredLegacyCount += legacyWithoutReceipt.length;
     } else {
-      // Ficha não possui venda concluída com comprovante
-      const incompleteSales = sellerSales.filter((s: any) => !s.receiptUrl);
+      const incompleteSales = sellerSales.filter(
+        (s: any) => !isSaleConfirmedForCompany(s, requireReceiptPhoto)
+      );
       if (incompleteSales.length > 0 && c.outcomeStatus !== 'NON_SALE' && isOpen) {
         pendingReceiptsCount += incompleteSales.length;
         if (!pendingClients.some((p) => p.id === c.id)) {
@@ -269,7 +275,8 @@ router.get('/city/preview', authenticateToken, requireCompanyFeature('fechamento
       },
     });
 
-    const stats = calculateCityClosingStats(trimmedCity, clients, sellerId);
+    const cityOpCfg = await getCompanyOperationalConfig(companyId);
+    const stats = calculateCityClosingStats(trimmedCity, clients, sellerId, cityOpCfg.requireSaleReceiptPhoto !== false);
     res.json(stats);
   } catch (error) {
     console.error('Error fetching city closing preview:', error);
@@ -309,9 +316,10 @@ router.get('/cities/preview', authenticateToken, requireCompanyFeature('fechamen
       cityGroups[cityName].push(c);
     }
 
+    const citiesOpCfg = await getCompanyOperationalConfig(companyId);
     const previews: CityPreviewCalculations[] = [];
     for (const [cityName, cityClients] of Object.entries(cityGroups)) {
-      const stats = calculateCityClosingStats(cityName, cityClients, sellerId);
+      const stats = calculateCityClosingStats(cityName, cityClients, sellerId, citiesOpCfg.requireSaleReceiptPhoto !== false);
       previews.push(stats);
     }
 
@@ -345,6 +353,9 @@ router.post('/cities', authenticateToken, requireCompanyFeature('fechamentoDiari
       return res.status(400).json({ error: 'Nenhuma cidade válida informada' });
     }
 
+    const closeCityOpCfg = await getCompanyOperationalConfig(companyId);
+    const closeCityRequireReceipt = closeCityOpCfg.requireSaleReceiptPhoto !== false;
+
     const result = await prisma.$transaction(async (tx) => {
       const closings = [];
       const now = new Date();
@@ -363,7 +374,7 @@ router.post('/cities', authenticateToken, requireCompanyFeature('fechamentoDiari
           },
         });
 
-        const stats = calculateCityClosingStats(cityName, clients, sellerId);
+        const stats = calculateCityClosingStats(cityName, clients, sellerId, closeCityRequireReceipt);
         if (!stats.canClose) {
           throw {
             status: 409,
@@ -483,7 +494,8 @@ router.post('/city', authenticateToken, requireCompanyFeature('fechamentoDiario'
         throw { status: 404, message: 'Nenhuma ficha encontrada para este vendedor nesta cidade' };
       }
 
-      const stats = calculateCityClosingStats(trimmedCity, clients, sellerId);
+      const cityOpCfg = await getCompanyOperationalConfig(companyId);
+    const stats = calculateCityClosingStats(trimmedCity, clients, sellerId, cityOpCfg.requireSaleReceiptPhoto !== false);
       if (!stats.canClose) {
         throw {
           status: 409,
@@ -711,13 +723,15 @@ router.get('/daily/:sellerId', authenticateToken, requireCompanyFeature('fechame
 
         const { startDate, endDate } = parseDateRange(dateParam);
 
+        const dailyOpCfg = userCompanyId ? await getCompanyOperationalConfig(userCompanyId) : null;
+        const requireReceipt = dailyOpCfg ? dailyOpCfg.requireSaleReceiptPhoto !== false : true;
+        const isMonthlyMode = dailyOpCfg?.closingMode === 'MONTHLY';
+
         // Fetch sales for this day (excluindo vendas canceladas)
         const rawSales = await prisma.sale.findMany({
             where: {
                 sellerId: sellerId as string,
-                companyId: userCompanyId,
-                receiptUrl: { not: null },
-                saleStatus: { not: 'CANCELLED' },
+                ...buildConfirmedSaleWhere(userCompanyId, requireReceipt),
                 date: {
                     gte: startDate,
                     lte: endDate
@@ -891,10 +905,12 @@ router.get('/daily/:sellerId', authenticateToken, requireCompanyFeature('fechame
         const commissionAmount = Number((aVistaCommission + crediarioDownPaymentCommission).toFixed(2));
 
         // Regra explícita de repasse:
-        // Dinheiro em mãos do vendedor: cashValue
-        // Comissão devida: commissionAmount
-        // Saldo líquido do dia: cashValue - commissionAmount
-        const netDailySellerRepasse = Number((cashValue - commissionAmount).toFixed(2));
+        // - Modo DAILY (Hiper Photos): saldo líquido do dia = cashValue - commissionAmount
+        // - Modo MONTHLY (Fox Fotos): comissão acumula para o Fechamento Mensal;
+        //   o vendedor repassa 100% do dinheiro vivo recebido no dia (qualquer valor retido vira Vale).
+        const netDailySellerRepasse = isMonthlyMode
+          ? Number(cashValue.toFixed(2))
+          : Number((cashValue - commissionAmount).toFixed(2));
 
         let sellerOwesCompany = 0;
         let companyOwesSeller = 0;
@@ -990,6 +1006,10 @@ router.get('/daily/:sellerId', authenticateToken, requireCompanyFeature('fechame
         }
 
         res.json({
+            closingMode: dailyOpCfg?.closingMode || 'DAILY',
+            closingCycleDay: dailyOpCfg?.closingCycleDay ?? 1,
+            requireSaleReceiptPhoto: requireReceipt,
+            cashHandoverRequired: Number(cashValue.toFixed(2)),
             salesCount: sales.length,
             nonSalesCount: nonSales.length,
             totalFichas,
@@ -1082,13 +1102,14 @@ router.post('/daily', authenticateToken, requireCompanyFeature('fechamentoDiario
 
         const { startDate, endDate } = parseDateRange(date);
 
+        const postDailyOpCfg = userCompanyId ? await getCompanyOperationalConfig(userCompanyId) : null;
+        const postRequireReceipt = postDailyOpCfg ? postDailyOpCfg.requireSaleReceiptPhoto !== false : true;
+
         // Recalcular no servidor (excluindo vendas canceladas e considerando estornos líquidos)
         const rawSales = await prisma.sale.findMany({
             where: {
                 sellerId,
-                companyId: userCompanyId,
-                receiptUrl: { not: null },
-                saleStatus: { not: 'CANCELLED' },
+                ...buildConfirmedSaleWhere(userCompanyId, postRequireReceipt),
                 date: { gte: startDate, lte: endDate }
             },
             include: {
@@ -1157,9 +1178,12 @@ router.post('/daily', authenticateToken, requireCompanyFeature('fechamentoDiario
         });
 
         // A comissão do acerto diário contempla vendas à vista e entrada do crediário.
-        // Os 10% de parcelas posteriores integram exclusivamente o fechamento mensal e não abatem repasse diário.
+        // No modo MONTHLY, a comissão acumula p/ o fechamento mensal e o repasse diário é 100% do cashVal.
         const commAmt = Number((aVistaCommission + crediarioDownPaymentCommission).toFixed(2));
-        const netRepasse = Number((cashVal - commAmt).toFixed(2));
+        const netRepasse =
+            postOpCfg?.closingMode === 'MONTHLY'
+                ? Number(cashVal.toFixed(2))
+                : Number((cashVal - commAmt).toFixed(2));
 
         let closing;
         try {
@@ -1510,6 +1534,11 @@ router.get('/photographer/:photographerId', authenticateToken, requireCompanyFea
 
         const { startDate, endDate } = parseDateRange(dateParam);
 
+        const photoOpCfgPre = userCompanyId ? await getCompanyOperationalConfig(userCompanyId) : null;
+        const photoSaleWhere = buildConfirmedSaleWhere(
+            undefined,
+            photoOpCfgPre ? photoOpCfgPre.requireSaleReceiptPhoto !== false : true
+        );
         const books = await prisma.bookBatch.findMany({
             where: {
                 photographerId: photographerId as string,
@@ -1525,7 +1554,7 @@ router.get('/photographer/:photographerId', authenticateToken, requireCompanyFea
                         id: true,
                         bookStatus: true,
                         sales: {
-                            where: { saleStatus: { not: 'CANCELLED' }, receiptUrl: { not: null } },
+                            where: photoSaleWhere,
                             select: { id: true, value: true, refundedAmountCents: true, saleStatus: true }
                         }
                     }
@@ -1582,10 +1611,12 @@ router.get('/custom', authenticateToken, requireCompanyFeature('fechamentoDiario
           return res.status(403).json({ error: 'Empresa não identificada' });
         }
 
+        const customOpCfg = userCompanyId ? await getCompanyOperationalConfig(userCompanyId) : null;
         let whereSale: any = {
-            companyId: userCompanyId,
-            receiptUrl: { not: null },
-            saleStatus: { not: 'CANCELLED' },
+            ...buildConfirmedSaleWhere(
+                userCompanyId,
+                customOpCfg ? customOpCfg.requireSaleReceiptPhoto !== false : true
+            ),
         };
         let whereNonSale: any = {
             companyId: userCompanyId,
@@ -1673,11 +1704,13 @@ router.get('/city/:city', authenticateToken, requireCompanyFeature('fechamentoDi
           return res.status(403).json({ error: 'Empresa não identificada' });
         }
 
+        const citySummaryOpCfg = userCompanyId ? await getCompanyOperationalConfig(userCompanyId) : null;
         let whereSale: any = {
             city,
-            companyId: userCompanyId,
-            receiptUrl: { not: null },
-            saleStatus: { not: 'CANCELLED' },
+            ...buildConfirmedSaleWhere(
+                userCompanyId,
+                citySummaryOpCfg ? citySummaryOpCfg.requireSaleReceiptPhoto !== false : true
+            ),
         };
         let whereNonSale: any = {
             client: { city },

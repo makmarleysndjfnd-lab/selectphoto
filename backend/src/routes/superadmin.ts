@@ -19,9 +19,15 @@ import {
   CompanyFeaturesValidationError,
   getCompanyFeatureCatalogPayload,
   invalidateCompanyFeaturesCache,
+  MONTHLY_COMMISSION_OPERATIONAL_DEFAULTS,
   normalizeAndValidateCompanyFeatures,
   resolveCompanyFeatures,
 } from '../services/companyFeaturesService';
+import {
+  DEFAULT_COMPANY_OPERATIONAL_CONFIG,
+  extractOperationalRegimePayload,
+  normalizeCompanyOperationalConfigValues,
+} from '../services/companyOperationalConfigService';
 import {
   formatTailMask,
   listCompanyGeminiModels,
@@ -181,6 +187,22 @@ async function sanitizeCompanyForSuperAdmin(c: any, options?: { rethrowVaultErro
     soloMode: resolvedFeatures.soloMode,
     enabledFeaturesCount: resolvedFeatures.enabledCount,
     totalFeaturesCount: resolvedFeatures.totalCount,
+    operationalRegime: (() => {
+      const op = c.operationalConfig
+        ? normalizeCompanyOperationalConfigValues(c.operationalConfig, false)
+        : DEFAULT_COMPANY_OPERATIONAL_CONFIG;
+      return {
+        closingMode: op.closingMode,
+        closingCycleDay: op.closingCycleDay,
+        requireSaleReceiptPhoto: op.requireSaleReceiptPhoto,
+        minBookSalePriceEnabled: op.minBookSalePriceEnabled,
+        minBookSalePriceCents: op.minBookSalePriceCents,
+        requireAdvanceSignature: op.requireAdvanceSignature,
+        autoDeductAdvancesOnClosing: op.autoDeductAdvancesOnClosing,
+        showMonthlyExtractToStaff: op.showMonthlyExtractToStaff,
+        enableBaseSalaryField: op.enableBaseSalaryField,
+      };
+    })(),
     integrationsSummary: {
       asaas: {
         configured: asaasInfo.configured,
@@ -235,7 +257,8 @@ router.get('/companies', authenticateToken, requireSuperAdmin, async (req: AuthR
       include: {
         _count: {
           select: { users: true, clients: true }
-        }
+        },
+        operationalConfig: true,
       },
       orderBy: { name: 'asc' },
     });
@@ -373,6 +396,23 @@ router.post('/companies', authenticateToken, requireSuperAdmin, async (req: Auth
       return { company: createdCompany, initialAdmin: createdAdmin };
     });
     invalidateCompanyFeaturesCache(company.id);
+
+    const explicitRegimePayload = extractOperationalRegimePayload(req.body);
+    if (explicitRegimePayload !== null || normalizedFeatures.planPreset === 'MONTHLY_COMMISSION') {
+      await upsertCompanyOperationalConfig({
+        companyId: company.id,
+        payload: {
+          ...(normalizedFeatures.planPreset === 'MONTHLY_COMMISSION'
+            ? MONTHLY_COMMISSION_OPERATIONAL_DEFAULTS
+            : {}),
+          ...(explicitRegimePayload || {}),
+        },
+        actorUserId: req.user!.id,
+        actorName: req.user!.name || 'SuperAdmin',
+        actorRole: 'SUPER_ADMIN',
+        ipAddress: req.ip || null,
+      });
+    }
 
     if (hasExplicitFeatures) {
       await recordOperationalAuditEvent({
@@ -1252,6 +1292,7 @@ router.post('/companies/:companyId/support-login', authenticateToken, requireSup
       (company as any).featureFlags,
       (company as any).planPreset
     );
+    const supportOpCfg = await getCompanyOperationalConfig(company.id);
 
     return res.json({
       success: true,
@@ -1260,6 +1301,17 @@ router.post('/companies/:companyId/support-login', authenticateToken, requireSup
       planPreset: resolvedSupportFeatures.planPreset,
       companyFeatures: resolvedSupportFeatures.features,
       soloMode: resolvedSupportFeatures.soloMode,
+      operationalRegime: {
+        closingMode: supportOpCfg.closingMode,
+        closingCycleDay: supportOpCfg.closingCycleDay,
+        requireSaleReceiptPhoto: supportOpCfg.requireSaleReceiptPhoto,
+        minBookSalePriceEnabled: supportOpCfg.minBookSalePriceEnabled,
+        minBookSalePriceCents: supportOpCfg.minBookSalePriceCents,
+        requireAdvanceSignature: supportOpCfg.requireAdvanceSignature,
+        autoDeductAdvancesOnClosing: supportOpCfg.autoDeductAdvancesOnClosing,
+        showMonthlyExtractToStaff: supportOpCfg.showMonthlyExtractToStaff,
+        enableBaseSalaryField: supportOpCfg.enableBaseSalaryField,
+      },
       company: {
         id: company.id,
         name: company.tradeName || company.name,

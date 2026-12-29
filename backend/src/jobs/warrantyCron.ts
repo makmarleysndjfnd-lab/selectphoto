@@ -5,6 +5,7 @@ import { s3 } from '../middleware/upload';
 import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { toBrtStartOfDay } from '../utils/brtDate';
 import { getCompanyFeaturesById } from '../services/companyFeaturesService';
+import { purgeExpiredFinancialPdfs } from '../services/financialPdfArchiveService';
 
 // This function checks the cars and generates notifications
 export const checkWarranties = async () => {
@@ -356,4 +357,14 @@ export const initWarrantyCron = () => {
     timezone: "America/Sao_Paulo"
   });
   console.log('⏳ Cron job de limpeza de comprovantes agendado para Domingo às 02:00 AM (BRT).');
+
+  // Auto-purge expired financial PDFs (> 365 days) every day at 02:30 AM (BRT)
+  cron.schedule('30 2 * * *', () => {
+    purgeExpiredFinancialPdfs().catch((err) => {
+      console.error('[CRON] Erro ao autoexcluir PDFs expirados (365 dias):', err);
+    });
+  }, {
+    timezone: "America/Sao_Paulo"
+  });
+  console.log('⏳ Cron job de autoexclusão de PDFs (365 dias) agendado para 02:30 AM (BRT).');
 };

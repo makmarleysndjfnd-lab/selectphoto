@@ -4,6 +4,7 @@ import { recordOperationalAuditEvent } from './operationalAuditService';
 
 export type PhotographerCommissionType = 'FIXED_PER_BOOK' | 'PERCENT_OF_SALE';
 export type DiscountPolicyMode = 'SILENT_AUDIT_ALERT' | 'HARD_BLOCK';
+export type CompanyClosingMode = 'DAILY' | 'MONTHLY';
 
 export interface CompanyOperationalConfigValues {
   virginBookCommissionPercent: number;
@@ -27,6 +28,15 @@ export interface CompanyOperationalConfigValues {
   batchReturnAlertEnabled: boolean;
   maxBatchReturnDays: number | null;
   maxSimultaneousBooksPerSeller: number | null;
+  closingMode: CompanyClosingMode;
+  closingCycleDay: number; // 1..28 ou 0 (último dia do mês)
+  requireSaleReceiptPhoto: boolean;
+  minBookSalePriceEnabled: boolean;
+  minBookSalePriceCents: number | null;
+  requireAdvanceSignature: boolean;
+  autoDeductAdvancesOnClosing: boolean;
+  showMonthlyExtractToStaff: boolean;
+  enableBaseSalaryField: boolean;
   whatsappCreditCollectionTemplate: string | null;
   whatsappAdvanceNoticeTemplate: string | null;
   whatsappPostSaleTemplate: string | null;
@@ -98,6 +108,15 @@ export const DEFAULT_COMPANY_OPERATIONAL_CONFIG: CompanyOperationalConfigValues 
   batchReturnAlertEnabled: true,
   maxBatchReturnDays: 15,
   maxSimultaneousBooksPerSeller: null,
+  closingMode: 'DAILY',
+  closingCycleDay: 1,
+  requireSaleReceiptPhoto: true,
+  minBookSalePriceEnabled: false,
+  minBookSalePriceCents: null,
+  requireAdvanceSignature: false,
+  autoDeductAdvancesOnClosing: false,
+  showMonthlyExtractToStaff: true,
+  enableBaseSalaryField: false,
   whatsappCreditCollectionTemplate: null,
   whatsappAdvanceNoticeTemplate: null,
   whatsappPostSaleTemplate: null,
@@ -478,6 +497,100 @@ export function normalizeCompanyOperationalConfigValues(
             strict
           )
         : DEFAULT_COMPANY_OPERATIONAL_CONFIG.maxSimultaneousBooksPerSeller,
+    ...(() => {
+      const rawClosingMode = String(
+        raw?.closingMode || DEFAULT_COMPANY_OPERATIONAL_CONFIG.closingMode
+      )
+        .trim()
+        .toUpperCase();
+      let closingMode: CompanyClosingMode = 'DAILY';
+      if (rawClosingMode === 'DAILY' || rawClosingMode === 'MONTHLY') {
+        closingMode = rawClosingMode;
+      } else if (strict && raw?.closingMode !== undefined) {
+        throw Object.assign(
+          new Error('closingMode inválido. Utilize DAILY ou MONTHLY.'),
+          { status: 400 }
+        );
+      }
+
+      const closingCycleDay = parseBoundedInt(
+        raw?.closingCycleDay,
+        DEFAULT_COMPANY_OPERATIONAL_CONFIG.closingCycleDay,
+        0,
+        28,
+        'closingCycleDay',
+        strict
+      );
+
+      const requireSaleReceiptPhoto = parseBool(
+        raw?.requireSaleReceiptPhoto,
+        DEFAULT_COMPANY_OPERATIONAL_CONFIG.requireSaleReceiptPhoto
+      );
+
+      let rawMinPriceCents = raw?.minBookSalePriceCents;
+      if (
+        (rawMinPriceCents === undefined || rawMinPriceCents === null) &&
+        raw?.minBookSalePriceBrl !== undefined &&
+        raw?.minBookSalePriceBrl !== null &&
+        String(raw.minBookSalePriceBrl).trim() !== ''
+      ) {
+        const brl = Number(String(raw.minBookSalePriceBrl).replace(',', '.'));
+        if (Number.isFinite(brl) && brl > 0) {
+          rawMinPriceCents = Math.round(brl * 100);
+        } else if (strict && brl <= 0) {
+          throw Object.assign(
+            new Error('Valor mínimo por book deve ser maior que zero.'),
+            { status: 400 }
+          );
+        }
+      }
+
+      const minBookSalePriceCents =
+        raw?.minBookSalePriceCents !== undefined || raw?.minBookSalePriceBrl !== undefined
+          ? parseOptionalPositiveInt(
+              rawMinPriceCents,
+              100,
+              100_000_000,
+              'minBookSalePriceCents',
+              strict
+            )
+          : DEFAULT_COMPANY_OPERATIONAL_CONFIG.minBookSalePriceCents;
+
+      const minBookSalePriceEnabled = parseBool(
+        raw?.minBookSalePriceEnabled,
+        DEFAULT_COMPANY_OPERATIONAL_CONFIG.minBookSalePriceEnabled
+      );
+      if (strict && minBookSalePriceEnabled && (!minBookSalePriceCents || minBookSalePriceCents <= 0)) {
+        throw Object.assign(
+          new Error('Informe um valor mínimo por book maior que R$ 1,00 quando a trava estiver ativa.'),
+          { status: 400 }
+        );
+      }
+
+      return {
+        closingMode,
+        closingCycleDay,
+        requireSaleReceiptPhoto,
+        minBookSalePriceEnabled,
+        minBookSalePriceCents,
+        requireAdvanceSignature: parseBool(
+          raw?.requireAdvanceSignature,
+          DEFAULT_COMPANY_OPERATIONAL_CONFIG.requireAdvanceSignature
+        ),
+        autoDeductAdvancesOnClosing: parseBool(
+          raw?.autoDeductAdvancesOnClosing,
+          DEFAULT_COMPANY_OPERATIONAL_CONFIG.autoDeductAdvancesOnClosing
+        ),
+        showMonthlyExtractToStaff: parseBool(
+          raw?.showMonthlyExtractToStaff,
+          DEFAULT_COMPANY_OPERATIONAL_CONFIG.showMonthlyExtractToStaff
+        ),
+        enableBaseSalaryField: parseBool(
+          raw?.enableBaseSalaryField,
+          DEFAULT_COMPANY_OPERATIONAL_CONFIG.enableBaseSalaryField
+        ),
+      };
+    })(),
     whatsappCreditCollectionTemplate:
       raw?.whatsappCreditCollectionTemplate !== undefined
         ? sanitizeOptionalString(raw.whatsappCreditCollectionTemplate, 2000)
@@ -521,62 +634,109 @@ export function normalizeCompanyOperationalConfigValues(
 }
 
 /**
- * Avalia política de preço padrão e desconto máximo para uma venda.
+ * Avalia política de preço padrão, trava mínima por quantidade (R$ mínimo × qtd)
+ * e desconto máximo para uma venda.
  */
 export function evaluateSalePricePolicy(params: {
   saleValueReais: number;
+  bookQuantity?: number | null;
+  priceOverrideApproved?: boolean;
   operationalConfig?: CompanyOperationalConfigValues | null;
 }): {
   exceeded: boolean;
   shouldBlock: boolean;
+  minimumPriceBlocked: boolean;
+  minimumRequiredCents: number;
   priceDivergenceAlert: boolean;
   priceDivergenceDetail: string | null;
   discountPercent: number;
 } {
   const cfg = params.operationalConfig;
+  const qty = Math.max(1, Math.round(Number(params.bookQuantity || 1)));
+  const saleCents = Math.round(params.saleValueReais * 100);
+
+  // 1. Trava rígida de Valor Mínimo por Quantidade (Etapa 69 — Fox Fotos / qualquer empresa que ativar)
+  if (cfg?.minBookSalePriceEnabled && cfg.minBookSalePriceCents && cfg.minBookSalePriceCents > 0) {
+    const minimumRequiredCents = cfg.minBookSalePriceCents * qty;
+    if (saleCents < minimumRequiredCents) {
+      const unitBrl = (cfg.minBookSalePriceCents / 100).toFixed(2);
+      const minTotalBrl = (minimumRequiredCents / 100).toFixed(2);
+      const saleBrl = (saleCents / 100).toFixed(2);
+      const detail = `Valor informado (R$ ${saleBrl}) está abaixo do mínimo permitido pela empresa: R$ ${minTotalBrl} (${qty}x R$ ${unitBrl}). Necessária liberação do Administrador.`;
+      if (!params.priceOverrideApproved) {
+        return {
+          exceeded: true,
+          shouldBlock: true,
+          minimumPriceBlocked: true,
+          minimumRequiredCents,
+          priceDivergenceAlert: false,
+          priceDivergenceDetail: detail,
+          discountPercent: Number((((minimumRequiredCents - saleCents) / minimumRequiredCents) * 100).toFixed(2)),
+        };
+      }
+      return {
+        exceeded: false,
+        shouldBlock: false,
+        minimumPriceBlocked: false,
+        minimumRequiredCents,
+        priceDivergenceAlert: true,
+        priceDivergenceDetail: `Exceção liberada pelo Admin: ${detail}`,
+        discountPercent: Number((((minimumRequiredCents - saleCents) / minimumRequiredCents) * 100).toFixed(2)),
+      };
+    }
+  }
+
   if (!cfg || !cfg.defaultBookPriceCents || cfg.defaultBookPriceCents <= 0) {
     return {
       exceeded: false,
       shouldBlock: false,
+      minimumPriceBlocked: false,
+      minimumRequiredCents: 0,
       priceDivergenceAlert: false,
       priceDivergenceDetail: null,
       discountPercent: 0,
     };
   }
 
-  const saleCents = Math.round(params.saleValueReais * 100);
-  if (saleCents >= cfg.defaultBookPriceCents) {
+  const baseTargetCents = cfg.defaultBookPriceCents * qty;
+  if (saleCents >= baseTargetCents) {
     return {
       exceeded: false,
       shouldBlock: false,
+      minimumPriceBlocked: false,
+      minimumRequiredCents: 0,
       priceDivergenceAlert: false,
       priceDivergenceDetail: null,
       discountPercent: 0,
     };
   }
 
-  const discountCents = cfg.defaultBookPriceCents - saleCents;
-  const discountPercent = Number(((discountCents / cfg.defaultBookPriceCents) * 100).toFixed(2));
+  const discountCents = baseTargetCents - saleCents;
+  const discountPercent = Number(((discountCents / baseTargetCents) * 100).toFixed(2));
   const maxPct = cfg.maxSellerDiscountPercent ?? 15.0;
 
   if (discountPercent <= maxPct) {
     return {
       exceeded: false,
       shouldBlock: false,
+      minimumPriceBlocked: false,
+      minimumRequiredCents: 0,
       priceDivergenceAlert: false,
       priceDivergenceDetail: null,
       discountPercent,
     };
   }
 
-  const baseBrl = (cfg.defaultBookPriceCents / 100).toFixed(2);
+  const baseBrl = (baseTargetCents / 100).toFixed(2);
   const saleBrl = (saleCents / 100).toFixed(2);
   const detail = `Venda em R$ ${saleBrl} com desconto de ${discountPercent.toFixed(1)}% acima do teto de ${maxPct.toFixed(1)}% sobre o preço padrão de R$ ${baseBrl}.`;
 
-  if (cfg.discountPolicyMode === 'HARD_BLOCK') {
+  if (cfg.discountPolicyMode === 'HARD_BLOCK' && !params.priceOverrideApproved) {
     return {
       exceeded: true,
       shouldBlock: true,
+      minimumPriceBlocked: false,
+      minimumRequiredCents: 0,
       priceDivergenceAlert: false,
       priceDivergenceDetail: detail,
       discountPercent,
@@ -586,10 +746,40 @@ export function evaluateSalePricePolicy(params: {
   return {
     exceeded: true,
     shouldBlock: false,
+    minimumPriceBlocked: false,
+    minimumRequiredCents: 0,
     priceDivergenceAlert: true,
     priceDivergenceDetail: detail,
     discountPercent,
   };
+}
+
+export const OPERATIONAL_REGIME_FIELDS = [
+  'closingMode',
+  'closingCycleDay',
+  'requireSaleReceiptPhoto',
+  'minBookSalePriceEnabled',
+  'minBookSalePriceCents',
+  'minBookSalePriceBrl',
+  'requireAdvanceSignature',
+  'autoDeductAdvancesOnClosing',
+  'showMonthlyExtractToStaff',
+  'enableBaseSalaryField',
+] as const;
+
+export function extractOperationalRegimePayload(body: any): Record<string, unknown> | null {
+  if (!body || typeof body !== 'object') return null;
+  const nested =
+    body.operationalConfig && typeof body.operationalConfig === 'object'
+      ? body.operationalConfig
+      : {};
+  const merged: Record<string, unknown> = { ...nested };
+  for (const key of OPERATIONAL_REGIME_FIELDS) {
+    if (body[key] !== undefined) {
+      merged[key] = body[key];
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : null;
 }
 
 export async function getCompanyOperationalConfig(

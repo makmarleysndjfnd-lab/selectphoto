@@ -20,9 +20,16 @@ import {
   CompanyFeaturesValidationError,
   getCompanyFeatureCatalogPayload,
   invalidateCompanyFeaturesCache,
+  MONTHLY_COMMISSION_OPERATIONAL_DEFAULTS,
   normalizeAndValidateCompanyFeatures,
   resolveCompanyFeatures,
 } from '../services/companyFeaturesService';
+import {
+  DEFAULT_COMPANY_OPERATIONAL_CONFIG,
+  extractOperationalRegimePayload,
+  normalizeCompanyOperationalConfigValues,
+  upsertCompanyOperationalConfig,
+} from '../services/companyOperationalConfigService';
 import {
   createCompanyAdmin,
   createInitialCompanyAdminTx,
@@ -281,6 +288,7 @@ router.get(
           asaasConfig: {
             select: { mode: true },
           },
+          operationalConfig: true,
         },
         orderBy: { name: 'asc' },
       });
@@ -342,6 +350,22 @@ router.get(
           soloMode: resolvedFeatures.soloMode,
           enabledFeaturesCount: resolvedFeatures.enabledCount,
           totalFeaturesCount: resolvedFeatures.totalCount,
+          operationalRegime: (() => {
+            const op = c.operationalConfig
+              ? normalizeCompanyOperationalConfigValues(c.operationalConfig, false)
+              : DEFAULT_COMPANY_OPERATIONAL_CONFIG;
+            return {
+              closingMode: op.closingMode,
+              closingCycleDay: op.closingCycleDay,
+              requireSaleReceiptPhoto: op.requireSaleReceiptPhoto,
+              minBookSalePriceEnabled: op.minBookSalePriceEnabled,
+              minBookSalePriceCents: op.minBookSalePriceCents,
+              requireAdvanceSignature: op.requireAdvanceSignature,
+              autoDeductAdvancesOnClosing: op.autoDeductAdvancesOnClosing,
+              showMonthlyExtractToStaff: op.showMonthlyExtractToStaff,
+              enableBaseSalaryField: op.enableBaseSalaryField,
+            };
+          })(),
           primaryAdmin: adminSummary?.primaryAdmin || null,
           primaryAdminName: adminSummary?.primaryAdminName || null,
           primaryAdminCpf: adminSummary?.primaryAdminCpf || null,
@@ -710,6 +734,38 @@ router.post(
       });
       invalidateCompanyFeaturesCache(company.id);
 
+      const explicitRegimePayload = extractOperationalRegimePayload(req.body);
+      const shouldSeedOperationalConfig =
+        explicitRegimePayload !== null || normalizedFeatures.planPreset === 'MONTHLY_COMMISSION';
+      let savedOperationalRegime = null;
+      if (shouldSeedOperationalConfig) {
+        const mergedRegime = {
+          ...(normalizedFeatures.planPreset === 'MONTHLY_COMMISSION'
+            ? MONTHLY_COMMISSION_OPERATIONAL_DEFAULTS
+            : {}),
+          ...(explicitRegimePayload || {}),
+        };
+        const savedCfg = await upsertCompanyOperationalConfig({
+          companyId: company.id,
+          payload: mergedRegime,
+          actorUserId: req.user!.id,
+          actorName: req.user!.name || 'Proprietário',
+          actorRole: req.user!.role || 'SUPER_ADMIN',
+          ipAddress: req.ip || null,
+        });
+        savedOperationalRegime = {
+          closingMode: savedCfg.closingMode,
+          closingCycleDay: savedCfg.closingCycleDay,
+          requireSaleReceiptPhoto: savedCfg.requireSaleReceiptPhoto,
+          minBookSalePriceEnabled: savedCfg.minBookSalePriceEnabled,
+          minBookSalePriceCents: savedCfg.minBookSalePriceCents,
+          requireAdvanceSignature: savedCfg.requireAdvanceSignature,
+          autoDeductAdvancesOnClosing: savedCfg.autoDeductAdvancesOnClosing,
+          showMonthlyExtractToStaff: savedCfg.showMonthlyExtractToStaff,
+          enableBaseSalaryField: savedCfg.enableBaseSalaryField,
+        };
+      }
+
       // Se informada taxa inicial contratada
       if (initialRatePercentage !== undefined && initialRatePercentage !== null) {
         const parsedRate = Number(initialRatePercentage);
@@ -758,6 +814,7 @@ router.post(
         soloMode: normalizedFeatures.soloMode,
         enabledFeaturesCount: normalizedFeatures.enabledCount,
         totalFeaturesCount: normalizedFeatures.totalCount,
+        ...(savedOperationalRegime ? { operationalRegime: savedOperationalRegime } : {}),
         initialAdmin,
         primaryAdmin: initialAdmin
           ? {
@@ -929,6 +986,18 @@ router.put(
 
       if (hasFeatureUpdate) {
         invalidateCompanyFeaturesCache(updated.id);
+      }
+
+      const explicitRegimeOnUpdate = extractOperationalRegimePayload(req.body);
+      if (explicitRegimeOnUpdate) {
+        await upsertCompanyOperationalConfig({
+          companyId: updated.id,
+          payload: explicitRegimeOnUpdate,
+          actorUserId: req.user!.id,
+          actorName: req.user!.name || 'Proprietário',
+          actorRole: req.user!.role || 'SUPER_ADMIN',
+          ipAddress: req.ip || null,
+        });
       }
 
       let impactedActiveUsersCount = 0;

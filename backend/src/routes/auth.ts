@@ -11,6 +11,25 @@ import {
   checkRoleAllowedForCompanyFeatures,
   resolveCompanyFeatures,
 } from '../services/companyFeaturesService';
+import {
+  DEFAULT_COMPANY_OPERATIONAL_CONFIG,
+  getCompanyOperationalConfig,
+} from '../services/companyOperationalConfigService';
+
+function pickOperationalRegime(op: any) {
+  const src = op || DEFAULT_COMPANY_OPERATIONAL_CONFIG;
+  return {
+    closingMode: src.closingMode || 'DAILY',
+    closingCycleDay: typeof src.closingCycleDay === 'number' ? src.closingCycleDay : 1,
+    requireSaleReceiptPhoto: src.requireSaleReceiptPhoto !== false,
+    minBookSalePriceEnabled: src.minBookSalePriceEnabled === true,
+    minBookSalePriceCents: src.minBookSalePriceCents ?? null,
+    requireAdvanceSignature: src.requireAdvanceSignature === true,
+    autoDeductAdvancesOnClosing: src.autoDeductAdvancesOnClosing === true,
+    showMonthlyExtractToStaff: src.showMonthlyExtractToStaff !== false,
+    enableBaseSalaryField: src.enableBaseSalaryField === true,
+  };
+}
 
 const router = Router();
 router.use(passwordRecoveryRoutes);
@@ -25,6 +44,7 @@ router.get('/session', authenticateToken, async (req: AuthRequest, res: Response
   let planPreset: string = 'FULL';
   let companyFeatures = resolveCompanyFeatures(null, 'FULL').features;
   let soloMode = false;
+  let operationalRegime = pickOperationalRegime(null);
   if (companyId) {
     const company = await prisma.company.findUnique({
       where: { id: companyId },
@@ -61,6 +81,7 @@ router.get('/session', authenticateToken, async (req: AuthRequest, res: Response
       planPreset = resolvedFeatures.planPreset;
       companyFeatures = resolvedFeatures.features;
       soloMode = resolvedFeatures.soloMode;
+      operationalRegime = pickOperationalRegime(await getCompanyOperationalConfig(companyId));
 
       if (req.user?.role !== 'SUPER_ADMIN' && !req.user?.isTemporarySupportSession) {
         const roleCheck = checkRoleAllowedForCompanyFeatures(req.user?.role, companyFeatures);
@@ -97,6 +118,7 @@ router.get('/session', authenticateToken, async (req: AuthRequest, res: Response
     planPreset,
     companyFeatures,
     soloMode,
+    operationalRegime,
     isTemporarySupportSession: Boolean(req.user?.isTemporarySupportSession),
   });
 });
@@ -242,6 +264,9 @@ router.post('/login', loginRateLimiter, async (req: Request, res: Response) => {
     const resolvedCompanyPlan = user.company
       ? resolveCompanyFeatures((user.company as any).featureFlags, (user.company as any).planPreset)
       : resolveCompanyFeatures(null, 'FULL');
+    const loginOperationalRegime = user.companyId
+      ? pickOperationalRegime(await getCompanyOperationalConfig(user.companyId))
+      : pickOperationalRegime(null);
 
     res.json({
       token,
@@ -252,6 +277,7 @@ router.post('/login', loginRateLimiter, async (req: Request, res: Response) => {
       planPreset: resolvedCompanyPlan.planPreset,
       companyFeatures: resolvedCompanyPlan.features,
       soloMode: resolvedCompanyPlan.soloMode,
+      operationalRegime: loginOperationalRegime,
       user: {
         id: user.id,
         name: user.name,

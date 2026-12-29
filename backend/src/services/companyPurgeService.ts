@@ -672,7 +672,12 @@ async function executeCompanyPurgeInternal(params: {
         },
       });
 
-      // 8. Telemetria, Configurações, Equipes, Usuários e Empresa
+      // 8. Telemetria, Novos Módulos Etapa 69, Configurações, Equipes, Usuários e Empresa
+      await tx.storedFinancialPdf.deleteMany({ where: { companyId } });
+      await tx.monthlyClosingAdjustment.deleteMany({ where: { companyId } });
+      await tx.monthlyStaffClosing.deleteMany({ where: { companyId } });
+      await tx.dailyCashRepasseProof.deleteMany({ where: { companyId } });
+      await tx.salePriceOverrideRequest.deleteMany({ where: { companyId } });
       await tx.deviceTelemetry.deleteMany({ where: { companyId } });
       await tx.companyEventSearchConfig.deleteMany({ where: { companyId } });
       await tx.companyOperationalConfig.deleteMany({ where: { companyId } });
