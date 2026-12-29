@@ -62,7 +62,7 @@ class CompanyFeatures {
   factory CompanyFeatures.fromJson(Map<String, dynamic>? json, {String? presetFallback}) {
     if (json == null) {
       final preset = (presetFallback ?? 'FULL').toUpperCase();
-      if (preset == 'SOLO_SELLER' || preset == 'SIMPLE_SALES') {
+      if (preset == 'SOLO_SELLER' || preset == 'SIMPLE_SALES' || preset == 'MONTHLY_COMMISSION') {
         final presetFlags = CompanyFeaturesEngine.applyPreset(preset);
         return CompanyFeatures(
           planPreset: preset,
@@ -450,6 +450,11 @@ class CompanyFeaturesEngine {
         for (final def in catalog) def.key: true,
       };
 
+  static Map<String, bool> get monthlyCommissionPresetFlags => {
+        for (final def in catalog)
+          def.key: (def.key != 'estoqueCapas' && def.key != 'rebolo'),
+      };
+
   static const Map<String, bool> soloSellerPresetFlags = {
     'moduloFotografo': false,
     'rotasLotes': false,
@@ -526,6 +531,8 @@ class CompanyFeaturesEngine {
         return Map<String, bool>.from(soloSellerPresetFlags);
       case 'SIMPLE_SALES':
         return Map<String, bool>.from(simpleSalesPresetFlags);
+      case 'MONTHLY_COMMISSION':
+        return Map<String, bool>.from(monthlyCommissionPresetFlags);
       case 'FULL':
       default:
         return fullPresetFlags;
@@ -534,6 +541,7 @@ class CompanyFeaturesEngine {
 
   static String deducePreset(Map<String, bool> flags) {
     if (mapEquals(flags, fullPresetFlags)) return 'FULL';
+    if (mapEquals(flags, monthlyCommissionPresetFlags)) return 'MONTHLY_COMMISSION';
     if (mapEquals(flags, soloSellerPresetFlags)) return 'SOLO_SELLER';
     if (mapEquals(flags, simpleSalesPresetFlags)) return 'SIMPLE_SALES';
     return 'CUSTOM';
@@ -543,6 +551,8 @@ class CompanyFeaturesEngine {
     switch (preset.toUpperCase()) {
       case 'FULL':
         return 'Plano Completo';
+      case 'MONTHLY_COMMISSION':
+        return 'Mensal / Fox Fotos';
       case 'SOLO_SELLER':
         return 'Vendedor Solo';
       case 'SIMPLE_SALES':
@@ -724,4 +734,150 @@ class CompanyFeaturesEngine {
       autoChangedKeys: changed,
     );
   }
+}
+
+/// Regime operacional e financeiro da empresa (Etapa 69/70 — Multi-Regime Diário vs Mensal,
+/// foto opcional de comprovante, trava de preço mínimo + PIN, assinatura de vale, PDFs 365 dias).
+/// Todas as chaves assumem fallback seguro para o modelo padrão (Hiper Photos / Diário).
+@immutable
+class CompanyOperationalRegime {
+  final String closingMode; // DAILY | MONTHLY
+  final int closingCycleDay; // 1..28 ou 0 (último dia do mês)
+  final bool requireSaleReceiptPhoto;
+  final bool minBookSalePriceEnabled;
+  final int? minBookSalePriceCents;
+  final bool requireAdvanceSignature;
+  final bool autoDeductAdvancesOnClosing;
+  final bool showMonthlyExtractToStaff;
+  final bool enableBaseSalaryField;
+
+  const CompanyOperationalRegime({
+    this.closingMode = 'DAILY',
+    this.closingCycleDay = 1,
+    this.requireSaleReceiptPhoto = true,
+    this.minBookSalePriceEnabled = false,
+    this.minBookSalePriceCents,
+    this.requireAdvanceSignature = false,
+    this.autoDeductAdvancesOnClosing = false,
+    this.showMonthlyExtractToStaff = true,
+    this.enableBaseSalaryField = false,
+  });
+
+  factory CompanyOperationalRegime.defaults() => const CompanyOperationalRegime();
+
+  factory CompanyOperationalRegime.foxDefaults() => const CompanyOperationalRegime(
+        closingMode: 'MONTHLY',
+        closingCycleDay: 1,
+        requireSaleReceiptPhoto: false,
+        minBookSalePriceEnabled: true,
+        minBookSalePriceCents: 30000,
+        requireAdvanceSignature: true,
+        autoDeductAdvancesOnClosing: true,
+        showMonthlyExtractToStaff: true,
+        enableBaseSalaryField: false,
+      );
+
+  factory CompanyOperationalRegime.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return CompanyOperationalRegime.defaults();
+    final rawMode = (json['closingMode'] ?? 'DAILY').toString().trim().toUpperCase();
+    final mode = rawMode == 'MONTHLY' ? 'MONTHLY' : 'DAILY';
+    final rawDay = int.tryParse((json['closingCycleDay'] ?? 1).toString()) ?? 1;
+    final day = (rawDay >= 0 && rawDay <= 28) ? rawDay : 1;
+    final rawMinCents = json['minBookSalePriceCents'];
+    final minCents = rawMinCents == null
+        ? null
+        : int.tryParse(rawMinCents.toString());
+
+    return CompanyOperationalRegime(
+      closingMode: mode,
+      closingCycleDay: day,
+      requireSaleReceiptPhoto: json['requireSaleReceiptPhoto'] != false,
+      minBookSalePriceEnabled: json['minBookSalePriceEnabled'] == true,
+      minBookSalePriceCents: (minCents != null && minCents > 0) ? minCents : null,
+      requireAdvanceSignature: json['requireAdvanceSignature'] == true,
+      autoDeductAdvancesOnClosing: json['autoDeductAdvancesOnClosing'] == true,
+      showMonthlyExtractToStaff: json['showMonthlyExtractToStaff'] != false,
+      enableBaseSalaryField: json['enableBaseSalaryField'] == true,
+    );
+  }
+
+  bool get isMonthly => closingMode == 'MONTHLY';
+  double? get minBookSalePriceReais =>
+      minBookSalePriceCents != null ? minBookSalePriceCents! / 100.0 : null;
+
+  String get cycleDayLabelPtBr =>
+      closingCycleDay == 0 ? 'Último dia do mês' : 'Dia $closingCycleDay';
+
+  Map<String, dynamic> toJson() => {
+        'closingMode': closingMode,
+        'closingCycleDay': closingCycleDay,
+        'requireSaleReceiptPhoto': requireSaleReceiptPhoto,
+        'minBookSalePriceEnabled': minBookSalePriceEnabled,
+        'minBookSalePriceCents': minBookSalePriceCents,
+        'requireAdvanceSignature': requireAdvanceSignature,
+        'autoDeductAdvancesOnClosing': autoDeductAdvancesOnClosing,
+        'showMonthlyExtractToStaff': showMonthlyExtractToStaff,
+        'enableBaseSalaryField': enableBaseSalaryField,
+      };
+
+  CompanyOperationalRegime copyWith({
+    String? closingMode,
+    int? closingCycleDay,
+    bool? requireSaleReceiptPhoto,
+    bool? minBookSalePriceEnabled,
+    int? minBookSalePriceCents,
+    bool clearMinBookSalePriceCents = false,
+    bool? requireAdvanceSignature,
+    bool? autoDeductAdvancesOnClosing,
+    bool? showMonthlyExtractToStaff,
+    bool? enableBaseSalaryField,
+  }) {
+    return CompanyOperationalRegime(
+      closingMode: closingMode ?? this.closingMode,
+      closingCycleDay: closingCycleDay ?? this.closingCycleDay,
+      requireSaleReceiptPhoto:
+          requireSaleReceiptPhoto ?? this.requireSaleReceiptPhoto,
+      minBookSalePriceEnabled:
+          minBookSalePriceEnabled ?? this.minBookSalePriceEnabled,
+      minBookSalePriceCents: clearMinBookSalePriceCents
+          ? null
+          : (minBookSalePriceCents ?? this.minBookSalePriceCents),
+      requireAdvanceSignature:
+          requireAdvanceSignature ?? this.requireAdvanceSignature,
+      autoDeductAdvancesOnClosing:
+          autoDeductAdvancesOnClosing ?? this.autoDeductAdvancesOnClosing,
+      showMonthlyExtractToStaff:
+          showMonthlyExtractToStaff ?? this.showMonthlyExtractToStaff,
+      enableBaseSalaryField:
+          enableBaseSalaryField ?? this.enableBaseSalaryField,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is CompanyOperationalRegime &&
+        other.closingMode == closingMode &&
+        other.closingCycleDay == closingCycleDay &&
+        other.requireSaleReceiptPhoto == requireSaleReceiptPhoto &&
+        other.minBookSalePriceEnabled == minBookSalePriceEnabled &&
+        other.minBookSalePriceCents == minBookSalePriceCents &&
+        other.requireAdvanceSignature == requireAdvanceSignature &&
+        other.autoDeductAdvancesOnClosing == autoDeductAdvancesOnClosing &&
+        other.showMonthlyExtractToStaff == showMonthlyExtractToStaff &&
+        other.enableBaseSalaryField == enableBaseSalaryField;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        closingMode,
+        closingCycleDay,
+        requireSaleReceiptPhoto,
+        minBookSalePriceEnabled,
+        minBookSalePriceCents,
+        requireAdvanceSignature,
+        autoDeductAdvancesOnClosing,
+        showMonthlyExtractToStaff,
+        enableBaseSalaryField,
+      );
 }

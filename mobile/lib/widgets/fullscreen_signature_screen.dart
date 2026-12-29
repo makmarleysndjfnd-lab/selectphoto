@@ -12,6 +12,22 @@ class FullscreenSignatureScreen extends StatefulWidget {
     this.instructions = 'Peça ao cliente para assinar livremente na área branca abaixo.',
   });
 
+  static Future<Uint8List?> open(
+    BuildContext context, {
+    String title = 'Assinatura Digital',
+    String instructions = 'Assine livremente na área branca abaixo.',
+  }) {
+    return Navigator.of(context).push<Uint8List>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => FullscreenSignatureScreen(
+          title: title,
+          instructions: instructions,
+        ),
+      ),
+    );
+  }
+
   @override
   State<FullscreenSignatureScreen> createState() =>
       _FullscreenSignatureScreenState();

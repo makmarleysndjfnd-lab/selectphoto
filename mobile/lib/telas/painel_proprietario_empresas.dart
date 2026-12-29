@@ -881,6 +881,229 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     return Map<String, bool>.from(parsed.flags);
   }
 
+  CompanyOperationalRegime _extractCompanyRegime(Map<String, dynamic> empresa) {
+    final raw = empresa['operationalRegime'] ?? empresa['operationalConfig'];
+    if (raw is Map) {
+      return CompanyOperationalRegime.fromJson(
+        raw.map((k, v) => MapEntry(k.toString(), v)),
+      );
+    }
+    return CompanyOperationalRegime.defaults();
+  }
+
+  Widget _buildRegimeOperacionalCard({
+    required CompanyOperationalRegime regime,
+    required bool worksWithCovers,
+    required TextEditingController minPriceCtrl,
+    required ValueChanged<CompanyOperationalRegime> onRegimeChanged,
+    required ValueChanged<bool> onWorksWithCoversChanged,
+  }) {
+    final cycleDayItems = <DropdownMenuItem<int>>[
+      const DropdownMenuItem(value: 0, child: Text('Último dia do mês (automático)')),
+      ...List.generate(
+        28,
+        (i) => DropdownMenuItem(
+          value: i + 1,
+          child: Text('Dia ${i + 1} (ciclo dia ${i + 1} a dia ${i + 1})'),
+        ),
+      ),
+    ];
+
+    return Container(
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0D0714),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFA855F7).withOpacity(0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.calendar_month_rounded, color: Color(0xFFA855F7), size: 18),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Regime Financeiro & Regras da Empresa',
+                  style: TextStyle(
+                    color: Color(0xFFD8B4FE),
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Configurável em qualquer empresa (Diária ou Mensal). O QR Code de indicação do Fotógrafo é sempre preservado.',
+            style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+          ),
+          const SizedBox(height: 10),
+          DropdownButtonFormField<String>(
+            value: regime.closingMode,
+            dropdownColor: const Color(0xFF160D24),
+            style: const TextStyle(color: Colors.white, fontSize: 13),
+            decoration: const InputDecoration(
+              labelText: 'Regime de Fechamento da Equipe',
+              labelStyle: TextStyle(color: Color(0xFFD8B4FE)),
+              isDense: true,
+            ),
+            items: const [
+              DropdownMenuItem(value: 'DAILY', child: Text('Diário (Modelo Hiper Photos)')),
+              DropdownMenuItem(value: 'MONTHLY', child: Text('Mensal / Período (Modelo Fox Fotos)')),
+            ],
+            onChanged: (v) {
+              if (v != null) {
+                onRegimeChanged(regime.copyWith(closingMode: v));
+              }
+            },
+          ),
+          if (regime.isMonthly) ...[
+            const SizedBox(height: 10),
+            DropdownButtonFormField<int>(
+              value: (regime.closingCycleDay >= 0 && regime.closingCycleDay <= 28)
+                  ? regime.closingCycleDay
+                  : 1,
+              dropdownColor: const Color(0xFF160D24),
+              style: const TextStyle(color: Colors.white, fontSize: 12.5),
+              decoration: const InputDecoration(
+                labelText: 'Dia de Corte do Ciclo Mensal',
+                labelStyle: TextStyle(color: Color(0xFFD8B4FE)),
+                isDense: true,
+              ),
+              items: cycleDayItems,
+              onChanged: (v) {
+                if (v != null) {
+                  onRegimeChanged(regime.copyWith(closingCycleDay: v));
+                }
+              },
+            ),
+          ],
+          const SizedBox(height: 6),
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            activeColor: const Color(0xFFA855F7),
+            title: const Text(
+              'Trabalha com Capas / Métricas de Capas',
+              style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600),
+            ),
+            subtitle: const Text(
+              'Desligar remove 100% menções a Capa no app (mantém QR do Fotógrafo).',
+              style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10.5),
+            ),
+            value: worksWithCovers,
+            onChanged: onWorksWithCoversChanged,
+          ),
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            activeColor: const Color(0xFFA855F7),
+            title: const Text(
+              'Exigir Foto do Comprovante na Venda',
+              style: TextStyle(color: Colors.white, fontSize: 12.5),
+            ),
+            subtitle: const Text(
+              'Se desligado, a venda conclui sem foto (foto fica opcional como respaldo).',
+              style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10.5),
+            ),
+            value: regime.requireSaleReceiptPhoto,
+            onChanged: (v) =>
+                onRegimeChanged(regime.copyWith(requireSaleReceiptPhoto: v)),
+          ),
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            activeColor: const Color(0xFFA855F7),
+            title: const Text(
+              'Trava de Preço Mínimo por Book (com PIN)',
+              style: TextStyle(color: Colors.white, fontSize: 12.5),
+            ),
+            subtitle: const Text(
+              'Bloqueia venda abaixo de (mínimo × quantidade) sem aprovação ou PIN do Admin.',
+              style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10.5),
+            ),
+            value: regime.minBookSalePriceEnabled,
+            onChanged: (v) {
+              if (v && minPriceCtrl.text.trim().isEmpty) {
+                minPriceCtrl.text = '300.00';
+              }
+              onRegimeChanged(regime.copyWith(minBookSalePriceEnabled: v));
+            },
+          ),
+          if (regime.minBookSalePriceEnabled)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: TextField(
+                controller: minPriceCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+                decoration: const InputDecoration(
+                  labelText: 'Valor Mínimo por Book (R\$)',
+                  hintText: 'Ex: 300.00',
+                  hintStyle: TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                  labelStyle: TextStyle(color: Color(0xFFD8B4FE)),
+                  prefixText: 'R\$ ',
+                  isDense: true,
+                ),
+              ),
+            ),
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            activeColor: const Color(0xFFA855F7),
+            title: const Text(
+              'Exigir Assinatura Digital no Vale',
+              style: TextStyle(color: Colors.white, fontSize: 12.5),
+            ),
+            value: regime.requireAdvanceSignature,
+            onChanged: (v) =>
+                onRegimeChanged(regime.copyWith(requireAdvanceSignature: v)),
+          ),
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            activeColor: const Color(0xFFA855F7),
+            title: const Text(
+              'Desconto Integral Automático de Vales no Fechamento',
+              style: TextStyle(color: Colors.white, fontSize: 12.5),
+            ),
+            value: regime.autoDeductAdvancesOnClosing,
+            onChanged: (v) =>
+                onRegimeChanged(regime.copyWith(autoDeductAdvancesOnClosing: v)),
+          ),
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            activeColor: const Color(0xFFA855F7),
+            title: const Text(
+              'Exibir Extrato Mensal no App do Funcionário',
+              style: TextStyle(color: Colors.white, fontSize: 12.5),
+            ),
+            value: regime.showMonthlyExtractToStaff,
+            onChanged: (v) =>
+                onRegimeChanged(regime.copyWith(showMonthlyExtractToStaff: v)),
+          ),
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            activeColor: const Color(0xFFA855F7),
+            title: const Text(
+              'Habilitar Campo Salário Base Fixo por Funcionário',
+              style: TextStyle(color: Colors.white, fontSize: 12.5),
+            ),
+            value: regime.enableBaseSalaryField,
+            onChanged: (v) =>
+                onRegimeChanged(regime.copyWith(enableBaseSalaryField: v)),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _abrirConfiguradorModulosDireto(Map<String, dynamic> empresa) async {
     final compId = empresa['id']?.toString() ?? '';
     if (compId.isEmpty) return;
@@ -959,6 +1182,8 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     String selectedClassification = 'OPERATIONAL';
     String selectedPlanPreset = 'FULL';
     Map<String, bool> selectedFeatureFlags = CompanyFeaturesEngine.fullPresetFlags;
+    CompanyOperationalRegime selectedRegime = CompanyOperationalRegime.defaults();
+    final minBookPriceCtrl = TextEditingController(text: '300.00');
 
     showDialog(
       context: context,
@@ -1185,8 +1410,27 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                       setDialogState(() {
                         selectedPlanPreset = sel.planPreset;
                         selectedFeatureFlags = sel.featureFlags;
+                        if (sel.planPreset == 'MONTHLY_COMMISSION') {
+                          selectedRegime = CompanyOperationalRegime.foxDefaults();
+                          minBookPriceCtrl.text = '300.00';
+                        }
                       });
                     }
+                  },
+                ),
+                _buildRegimeOperacionalCard(
+                  regime: selectedRegime,
+                  worksWithCovers: selectedFeatureFlags['estoqueCapas'] != false,
+                  minPriceCtrl: minBookPriceCtrl,
+                  onRegimeChanged: (next) =>
+                      setDialogState(() => selectedRegime = next),
+                  onWorksWithCoversChanged: (v) {
+                    setDialogState(() {
+                      selectedFeatureFlags = Map<String, bool>.from(selectedFeatureFlags)
+                        ..['estoqueCapas'] = v;
+                      selectedPlanPreset =
+                          CompanyFeaturesEngine.deducePreset(selectedFeatureFlags);
+                    });
                   },
                 ),
               ],
@@ -1256,6 +1500,15 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                       ? contatoEmailController.text.trim()
                       : admEmail;
 
+                  final parsedMinReais = double.tryParse(
+                    minBookPriceCtrl.text.trim().replaceAll(',', '.'),
+                  );
+                  final minPriceCents = selectedRegime.minBookSalePriceEnabled
+                      ? ((parsedMinReais != null && parsedMinReais > 0)
+                          ? (parsedMinReais * 100).round()
+                          : 30000)
+                      : null;
+
                   await _api.createOwnerCompany({
                     'name': nomeController.text.trim(),
                     'tradeName': fantasiaController.text.trim(),
@@ -1272,6 +1525,15 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                     'initialRateReason': justificativaController.text.trim(),
                     'planPreset': selectedPlanPreset,
                     'featureFlags': selectedFeatureFlags,
+                    'closingMode': selectedRegime.closingMode,
+                    'closingCycleDay': selectedRegime.closingCycleDay,
+                    'requireSaleReceiptPhoto': selectedRegime.requireSaleReceiptPhoto,
+                    'minBookSalePriceEnabled': selectedRegime.minBookSalePriceEnabled,
+                    'minBookSalePriceCents': minPriceCents,
+                    'requireAdvanceSignature': selectedRegime.requireAdvanceSignature,
+                    'autoDeductAdvancesOnClosing': selectedRegime.autoDeductAdvancesOnClosing,
+                    'showMonthlyExtractToStaff': selectedRegime.showMonthlyExtractToStaff,
+                    'enableBaseSalaryField': selectedRegime.enableBaseSalaryField,
                     if (wantsInitialAdmin) 'adminName': admName,
                     if (wantsInitialAdmin) 'adminCpf': admCpfDigits,
                     if (wantsInitialAdmin && admEmail.isNotEmpty) 'adminEmail': admEmail,
@@ -1329,6 +1591,12 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
     String selectedPlanPreset = (empresa['planPreset']?.toString().isNotEmpty == true)
         ? empresa['planPreset'].toString()
         : CompanyFeaturesEngine.deducePreset(selectedFeatureFlags);
+    CompanyOperationalRegime selectedRegime = _extractCompanyRegime(empresa);
+    final minBookPriceCtrl = TextEditingController(
+      text: selectedRegime.minBookSalePriceCents != null
+          ? (selectedRegime.minBookSalePriceCents! / 100.0).toStringAsFixed(2)
+          : '300.00',
+    );
 
     showDialog(
       context: context,
@@ -1472,8 +1740,27 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                       setDialogState(() {
                         selectedPlanPreset = sel.planPreset;
                         selectedFeatureFlags = sel.featureFlags;
+                        if (sel.planPreset == 'MONTHLY_COMMISSION') {
+                          selectedRegime = CompanyOperationalRegime.foxDefaults();
+                          minBookPriceCtrl.text = '300.00';
+                        }
                       });
                     }
+                  },
+                ),
+                _buildRegimeOperacionalCard(
+                  regime: selectedRegime,
+                  worksWithCovers: selectedFeatureFlags['estoqueCapas'] != false,
+                  minPriceCtrl: minBookPriceCtrl,
+                  onRegimeChanged: (next) =>
+                      setDialogState(() => selectedRegime = next),
+                  onWorksWithCoversChanged: (v) {
+                    setDialogState(() {
+                      selectedFeatureFlags = Map<String, bool>.from(selectedFeatureFlags)
+                        ..['estoqueCapas'] = v;
+                      selectedPlanPreset =
+                          CompanyFeaturesEngine.deducePreset(selectedFeatureFlags);
+                    });
                   },
                 ),
               ],
@@ -1497,6 +1784,14 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                 final authed = await _garantirStepUpAuth('Edição cadastral da empresa ${empresa['name']}');
                 if (!authed || !mounted) return;
                 final parsedFee = double.tryParse(taxaController.text.replaceAll(',', '.'));
+                final parsedMinReais = double.tryParse(
+                  minBookPriceCtrl.text.trim().replaceAll(',', '.'),
+                );
+                final minPriceCents = selectedRegime.minBookSalePriceEnabled
+                    ? ((parsedMinReais != null && parsedMinReais > 0)
+                        ? (parsedMinReais * 100).round()
+                        : 30000)
+                    : null;
                 try {
                   final resp = await _api.updateOwnerCompany(
                     empresa['id'].toString(),
@@ -1513,6 +1808,15 @@ class _PainelProprietarioEmpresasState extends State<PainelProprietarioEmpresas>
                       'commercialStatusReason': motivoComercialController.text.trim(),
                       'planPreset': selectedPlanPreset,
                       'featureFlags': selectedFeatureFlags,
+                      'closingMode': selectedRegime.closingMode,
+                      'closingCycleDay': selectedRegime.closingCycleDay,
+                      'requireSaleReceiptPhoto': selectedRegime.requireSaleReceiptPhoto,
+                      'minBookSalePriceEnabled': selectedRegime.minBookSalePriceEnabled,
+                      'minBookSalePriceCents': minPriceCents,
+                      'requireAdvanceSignature': selectedRegime.requireAdvanceSignature,
+                      'autoDeductAdvancesOnClosing': selectedRegime.autoDeductAdvancesOnClosing,
+                      'showMonthlyExtractToStaff': selectedRegime.showMonthlyExtractToStaff,
+                      'enableBaseSalaryField': selectedRegime.enableBaseSalaryField,
                     },
                     stepUpToken: _stepUpToken,
                   );

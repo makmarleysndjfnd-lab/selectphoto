@@ -204,6 +204,9 @@ class _CompanyFeaturesConfiguratorSheetState
       } else if (presetCode == 'SIMPLE_SALES') {
         _inlineNotice =
             'Preset Vendas Simples aplicado: vendas à vista, não-venda, estorno e agenda em modo solo.';
+      } else if (presetCode == 'MONTHLY_COMMISSION') {
+        _inlineNotice =
+            'Preset Mensal / Fox Fotos aplicado: comissão mensal por ciclo, sem Capas e sem Rebolo (QR do fotógrafo preservado).';
       } else {
         _inlineNotice = 'Plano Completo aplicado: todas as 32 funcionalidades habilitadas.';
       }
@@ -335,6 +338,8 @@ class _CompanyFeaturesConfiguratorSheetState
                       child: Row(
                         children: [
                           _presetChip('FULL', 'Completa (32/32)', Icons.all_inclusive_rounded),
+                          const SizedBox(width: 8),
+                          _presetChip('MONTHLY_COMMISSION', 'Mensal / Fox', Icons.calendar_month_rounded),
                           const SizedBox(width: 8),
                           _presetChip('SOLO_SELLER', 'Vendedor Solo', Icons.person_pin_rounded),
                           const SizedBox(width: 8),

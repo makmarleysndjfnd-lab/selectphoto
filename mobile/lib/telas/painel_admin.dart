@@ -36,6 +36,9 @@ import '../modelos/company_features.dart';
 import '../provedores/provedor_funcionalidades_empresa.dart';
 import 'visao_fichas_solo_admin.dart';
 import 'tela_agenda.dart';
+import 'tela_fechamento_mensal_admin.dart';
+import 'tela_liberacoes_pin_admin.dart';
+import 'tela_arquivo_pdfs_365d.dart';
 
 // ── Constantes visuais ────────────────────────────────────────────────────────
 const _accentPurple = Color(0xFF9C27B0);
@@ -1061,7 +1064,9 @@ class _AdminDashboardState extends State<AdminDashboard>
   }
 
   Widget _buildSideMenu() {
-    final features = context.watch<CompanyFeaturesProvider>().current;
+    final provider = context.watch<CompanyFeaturesProvider>();
+    final features = provider.current;
+    final regime = provider.regime;
     final showSoloFichas = features.soloMode || !features.rotasLotes;
     final hasOpsSection = showSoloFichas ||
         features.rotasLotes ||
@@ -1189,6 +1194,83 @@ class _AdminDashboardState extends State<AdminDashboard>
                               ? 'Crediário e Boletos'
                               : 'Crediário e Cobranças',
                         ),
+                      if (regime.isMonthly || features.comissoes)
+                        ListTile(
+                          leading: const Icon(Icons.calendar_month_rounded,
+                              color: Color(0xFF10B981)),
+                          title: Text(
+                            regime.isMonthly
+                                ? 'Fechamento Mensal ★'
+                                : 'Fechamento Mensal',
+                            style: const TextStyle(color: Colors.white),
+                          ),
+                          onTap: () {
+                            if (_scaffoldKey.currentState?.isDrawerOpen == true) {
+                              Navigator.pop(context);
+                            }
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) =>
+                                    const TelaFechamentoMensalAdmin(),
+                              ),
+                            );
+                          },
+                        ),
+                      if (features.valesPendencias)
+                        ListTile(
+                          leading: const Icon(Icons.payments_rounded,
+                              color: Color(0xFFF59E0B)),
+                          title: const Text('Vale Funcionário',
+                              style: TextStyle(color: Colors.white)),
+                          onTap: () {
+                            if (_scaffoldKey.currentState?.isDrawerOpen == true) {
+                              Navigator.pop(context);
+                            }
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => const TelaValesAdmin(
+                                    profileRole: 'ALL'),
+                              ),
+                            );
+                          },
+                        ),
+                      ListTile(
+                        leading: const Icon(Icons.vpn_key_rounded,
+                            color: Color(0xFFD8B4FE)),
+                        title: const Text('Liberações & PINs',
+                            style: TextStyle(color: Colors.white)),
+                        onTap: () {
+                          if (_scaffoldKey.currentState?.isDrawerOpen == true) {
+                            Navigator.pop(context);
+                          }
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const TelaLiberacoesPinAdmin(),
+                            ),
+                          );
+                        },
+                      ),
+                      ListTile(
+                        leading: const Icon(Icons.picture_as_pdf_rounded,
+                            color: Color(0xFF38BDF8)),
+                        title: const Text('Arquivo de PDFs (365d)',
+                            style: TextStyle(color: Colors.white)),
+                        onTap: () {
+                          if (_scaffoldKey.currentState?.isDrawerOpen == true) {
+                            Navigator.pop(context);
+                          }
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  const TelaArquivoPdfs365d(isAdmin: true),
+                            ),
+                          );
+                        },
+                      ),
                       if (features.custosViagem)
                         ListTile(
                           leading: const Icon(Icons.money_off,

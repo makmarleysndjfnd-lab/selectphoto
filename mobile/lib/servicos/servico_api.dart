@@ -789,20 +789,37 @@ class ApiService {
     }
   }
 
-  Future<String> registerSale(Map<String, dynamic> saleData) async {
+  Future<String> registerSale(
+    Map<String, dynamic> saleData, {
+    String? idempotencyKey,
+  }) async {
     try {
-      final response = await _dio.post('/sales', data: saleData);
+      final cleanPayload = Map<String, dynamic>.from(saleData)
+        ..remove('pendingReceiptPath')
+        ..remove('pendingSheetPhotoPath')
+        ..remove('receiptExempt');
+      if (idempotencyKey != null && idempotencyKey.isNotEmpty) {
+        cleanPayload['idempotencyKey'] = idempotencyKey;
+      }
+      final response = await _dio.post(
+        '/sales',
+        data: cleanPayload,
+        options: idempotencyKey != null && idempotencyKey.isNotEmpty
+            ? Options(headers: {'X-Idempotency-Key': idempotencyKey})
+            : null,
+      );
       if (response.data is Map && response.data['buyerConfirmation'] != null) {
         lastBuyerConfirmation =
             Map<String, dynamic>.from(response.data['buyerConfirmation']);
       } else {
         lastBuyerConfirmation = null;
       }
-      return response.data['id'];
+      return response.data['id'].toString();
     } on DioException catch (e) {
-      throw Exception(
-          (e.response?.data is Map ? e.response?.data['error'] : null) ??
-              'Erro ao registrar venda');
+      throw ApiRequestException(
+        _extractError(e),
+        retryable: _isRetryable(e),
+      );
     }
   }
 
@@ -5085,6 +5102,386 @@ class ApiService {
       return Map<String, dynamic>.from(resp.data);
     } on DioException catch (e) {
       throw _extractApiException(e);
+    }
+  }
+
+  // =========================================================================
+  // ETAPA 69/70: EXCEÇÃO DE PREÇO MÍNIMO (ONLINE + CRUD DE PIN OFFLINE 6 DÍGITOS)
+  // =========================================================================
+
+  Future<Map<String, dynamic>> requestPriceOverride({
+    required String clientId,
+    required int bookQuantity,
+    required double requestedValue,
+    required String reason,
+  }) async {
+    try {
+      final resp = await _dio.post('/sales/price-override/request', data: {
+        'clientId': clientId,
+        'bookQuantity': bookQuantity,
+        'requestedValue': requestedValue,
+        'reason': reason,
+      });
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> getPriceOverrideRequests({
+    String? status,
+    String? clientId,
+  }) async {
+    try {
+      final q = <String, dynamic>{};
+      if (status != null && status.isNotEmpty && status != 'ALL') {
+        q['status'] = status;
+      }
+      if (clientId != null && clientId.isNotEmpty) {
+        q['clientId'] = clientId;
+      }
+      final resp = await _dio.get('/sales/price-override/requests', queryParameters: q);
+      final list = (resp.data is Map ? resp.data['requests'] : null) as List? ?? [];
+      return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<Map<String, dynamic>> reviewPriceOverrideRequest(
+    String requestId, {
+    required String decision, // APPROVED | REJECTED
+    String? rejectionReason,
+  }) async {
+    try {
+      final resp = await _dio.post('/sales/price-override/$requestId/review', data: {
+        'decision': decision,
+        if (rejectionReason != null && rejectionReason.trim().isNotEmpty)
+          'rejectionReason': rejectionReason.trim(),
+      });
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<Map<String, dynamic>> generatePriceOverridePin({
+    required String fichaCode,
+    required int bookQuantity,
+    required double authorizedValue,
+    required String reason,
+  }) async {
+    try {
+      final resp = await _dio.post('/sales/price-override/generate-pin', data: {
+        'fichaCode': fichaCode.trim(),
+        'bookQuantity': bookQuantity,
+        'authorizedValue': authorizedValue,
+        'reason': reason.trim(),
+      });
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<Map<String, dynamic>> updatePriceOverridePin(
+    String requestId, {
+    int? bookQuantity,
+    double? authorizedValue,
+    String? reason,
+  }) async {
+    try {
+      final resp = await _dio.put('/sales/price-override/$requestId', data: {
+        if (bookQuantity != null) 'bookQuantity': bookQuantity,
+        if (authorizedValue != null) 'authorizedValue': authorizedValue,
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      });
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<Map<String, dynamic>> deletePriceOverridePin(
+    String requestId, {
+    String? reason,
+  }) async {
+    try {
+      final resp = await _dio.delete(
+        '/sales/price-override/$requestId',
+        data: reason != null && reason.trim().isNotEmpty ? {'reason': reason.trim()} : null,
+      );
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  // =========================================================================
+  // ETAPA 69/70: VALE FUNCIONÁRIO UNIFICADO (SOLICITAÇÃO, APROVAÇÃO E ASSINATURA)
+  // =========================================================================
+
+  Future<Map<String, dynamic>> getUnifiedStaffAdvances({
+    String? role,
+    String? status,
+  }) async {
+    try {
+      final q = <String, dynamic>{};
+      if (role != null && role.isNotEmpty && role != 'ALL') q['role'] = role;
+      if (status != null && status.isNotEmpty && status != 'ALL') q['status'] = status;
+      final resp = await _dio.get('/advances/staff', queryParameters: q);
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<Map<String, dynamic>> requestStaffAdvance({
+    required double amount,
+    required String description,
+    String? signatureDataUrl,
+    String category = 'SALARY_ADVANCE',
+  }) async {
+    try {
+      final resp = await _dio.post('/advances/request', data: {
+        'amount': amount,
+        'amountCents': (amount * 100).round(),
+        'category': category,
+        'notes': description.trim(),
+        if (signatureDataUrl != null && signatureDataUrl.isNotEmpty)
+          'signatureBase64': signatureDataUrl,
+      });
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<Map<String, dynamic>> approveStaffAdvance(
+    String entryId, {
+    required bool approve,
+    String? rejectionReason,
+  }) async {
+    try {
+      final resp = await _dio.post('/advances/$entryId/approve', data: {
+        'decision': approve ? 'APPROVED' : 'REJECTED',
+        if (rejectionReason != null && rejectionReason.trim().isNotEmpty)
+          'rejectionReason': rejectionReason.trim(),
+      });
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<Map<String, dynamic>> signStaffAdvance(
+    String entryId, {
+    required String signatureDataUrl,
+    String signatureMode = 'REMOTE_STAFF_APP',
+  }) async {
+    try {
+      final resp = await _dio.post('/advances/$entryId/sign', data: {
+        'signatureBase64': signatureDataUrl,
+        'signatureMode': signatureMode,
+      });
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  // =========================================================================
+  // ETAPA 69/70: FECHAMENTO MENSAL, MULTAS/DESCONTOS, REPASSE ESPÉCIE & PDFs 365D
+  // =========================================================================
+
+  Future<Map<String, dynamic>> getMonthlyClosingOverview({
+    String? cycleKey,
+    String? role,
+  }) async {
+    try {
+      final q = <String, dynamic>{};
+      if (cycleKey != null && cycleKey.isNotEmpty) q['cycleKey'] = cycleKey;
+      if (role != null && role.isNotEmpty) q['role'] = role;
+      final resp = await _dio.get(
+        '/monthly-closing/overview',
+        queryParameters: q.isEmpty ? null : q,
+      );
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<Map<String, dynamic>> getMyMonthlyExtract({String? cycleKey}) async {
+    try {
+      final resp = await _dio.get(
+        '/monthly-closing/my-extract',
+        queryParameters:
+            (cycleKey != null && cycleKey.isNotEmpty) ? {'cycleKey': cycleKey} : null,
+      );
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<Map<String, dynamic>> closeMonthlyStaffCycle({
+    required String staffUserId,
+    String? cycleKey,
+    String? paymentMethod, // PIX | BANK_ACCOUNT | CASH | NONE
+    String? paymentReference,
+    String? notes,
+  }) async {
+    try {
+      final payNoteParts = <String>[
+        if (paymentMethod != null && paymentMethod.isNotEmpty && paymentMethod != 'NONE')
+          'Meio: $paymentMethod',
+        if (paymentReference != null && paymentReference.trim().isNotEmpty)
+          'Ref: ${paymentReference.trim()}',
+      ];
+      final resp = await _dio.post('/monthly-closing/close', data: {
+        'userId': staffUserId,
+        if (cycleKey != null && cycleKey.isNotEmpty) 'cycleKey': cycleKey,
+        if (payNoteParts.isNotEmpty) 'paymentNote': payNoteParts.join(' • '),
+        if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+        'idempotencyKey':
+            'mc_${staffUserId}_${cycleKey ?? 'cur'}_${DateTime.now().millisecondsSinceEpoch}',
+      });
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<Map<String, dynamic>> createMonthlyAdjustment({
+    required String staffUserId,
+    required String type, // DEDUCTION | BONUS
+    required String category, // TRAFFIC_FINE | VEHICLE_DAMAGE | EQUIPMENT_LOSS | OTHER_DEDUCTION | BONUS
+    required double amount,
+    required String description,
+    String? cycleKey,
+    String? signatureDataUrl,
+  }) async {
+    try {
+      final resp = await _dio.post('/monthly-closing/adjustments', data: {
+        'userId': staffUserId,
+        'type': type,
+        'category': category,
+        'amount': amount,
+        'amountCents': (amount * 100).round(),
+        'description': description.trim(),
+        if (cycleKey != null && cycleKey.isNotEmpty) 'cycleKey': cycleKey,
+        if (signatureDataUrl != null && signatureDataUrl.isNotEmpty)
+          'signatureBase64': signatureDataUrl,
+      });
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<Map<String, dynamic>> signMonthlyAdjustment(
+    String adjustmentId, {
+    required String signatureDataUrl,
+  }) async {
+    try {
+      final resp = await _dio.post(
+        '/monthly-closing/adjustments/$adjustmentId/sign',
+        data: {'signatureBase64': signatureDataUrl},
+      );
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<void> deleteMonthlyAdjustment(String adjustmentId) async {
+    try {
+      await _dio.delete('/monthly-closing/adjustments/$adjustmentId');
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<Map<String, dynamic>> getPendingStaffSignatures() async {
+    try {
+      final resp = await _dio.get('/monthly-closing/pending-signatures');
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<Map<String, dynamic>> submitDailyCashRepasse({
+    required double cashTotal,
+    required double amountTransferred,
+    required String mode, // DEPOSIT_RECEIPT | CONVERT_TO_ADVANCE | MIXED
+    String? date,
+    String? receiptUrl,
+    String? notes,
+    String? signatureDataUrl,
+  }) async {
+    try {
+      final expectedCents = (cashTotal * 100).round();
+      final transferredCents =
+          mode == 'CONVERT_TO_ADVANCE' ? 0 : (amountTransferred * 100).round();
+      final retainedCents = (expectedCents - transferredCents).clamp(0, expectedCents);
+      final resp = await _dio.post('/monthly-closing/cash-repasse', data: {
+        'expectedCashCents': expectedCents,
+        'transferredCents': transferredCents,
+        'retainedAsAdvanceCents': retainedCents,
+        if (date != null && date.isNotEmpty) 'referenceDate': date,
+        if (receiptUrl != null && receiptUrl.isNotEmpty) 'receiptUrl': receiptUrl,
+        if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+        if (signatureDataUrl != null && signatureDataUrl.isNotEmpty)
+          'signatureBase64': signatureDataUrl,
+      });
+      return Map<String, dynamic>.from(resp.data as Map);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> getStoredFinancialPdfs({
+    String? from,
+    String? to,
+    String? staffUserId,
+    String? documentType,
+  }) async {
+    try {
+      final q = <String, dynamic>{};
+      if (from != null && from.isNotEmpty) q['startDate'] = from;
+      if (to != null && to.isNotEmpty) q['endDate'] = to;
+      if (staffUserId != null && staffUserId.isNotEmpty && staffUserId != 'ALL') {
+        q['userId'] = staffUserId;
+      }
+      if (documentType != null && documentType.isNotEmpty && documentType != 'ALL') {
+        q['documentType'] = documentType;
+      }
+      final resp = await _dio.get('/monthly-closing/pdfs', queryParameters: q);
+      final list = (resp.data is Map
+              ? (resp.data['documents'] ?? resp.data['pdfs'])
+              : null) as List? ??
+          [];
+      return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
+    }
+  }
+
+  Future<Uint8List> downloadStoredFinancialPdfBytes(String pdfId) async {
+    try {
+      final resp = await _dio.get<List<int>>(
+        '/monthly-closing/pdfs/$pdfId/download',
+        options: Options(responseType: ResponseType.bytes),
+      );
+      final bytes = resp.data;
+      if (bytes == null || bytes.isEmpty) {
+        throw Exception('PDF vazio retornado pelo servidor.');
+      }
+      return Uint8List.fromList(bytes);
+    } on DioException catch (e) {
+      throw Exception(_extractError(e));
     }
   }
 }

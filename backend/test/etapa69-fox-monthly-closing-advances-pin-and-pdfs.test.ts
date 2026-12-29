@@ -307,17 +307,64 @@ describe('ETAPA 69 — Modelo Fox Fotos (Mensal, Sem Capa, Foto Opcional, PIN R$
     assert.equal(blockedRes.body.code, 'MINIMUM_BOOK_PRICE_NOT_MET');
     assert.equal(blockedRes.body.minimumRequiredCents, 60000);
 
-    // Admin gera PIN offline de 6 dígitos para ficha FX-2{suffix}, 2 books, R$ 500,00
-    const pinRes = await reqJson(baseUrl, 'POST', '/api/sales/price-override/generate-pin', foxAdminToken, {
+    // Admin gera PIN offline de 6 dígitos para ficha FX-2{suffix}, 2 books, R$ 480,00 -> depois ALTERA para R$ 500,00 -> testa REVOGAÇÃO em outro PIN!
+    const pinDraftRes = await reqJson(baseUrl, 'POST', '/api/sales/price-override/generate-pin', foxAdminToken, {
       fichaCode: `FX-2${suffix}`,
       bookQuantity: 2,
-      authorizedValue: 500,
-      reason: 'Book com pequena avaria na capa interna',
+      authorizedValue: 480,
+      reason: 'Rascunho inicial de desconto',
     });
-    assert.equal(pinRes.status, 201);
-    assert.match(pinRes.body.pin, /^\d{6}$/);
+    assert.equal(pinDraftRes.status, 201);
+    assert.match(pinDraftRes.body.pin, /^\d{6}$/);
+    assert.ok(pinDraftRes.body.overrideRequestId);
 
-    // Vendedor envia venda com PIN offline -> LIBERADA!
+    // Alterar PIN via PUT /api/sales/price-override/:id -> regera PIN para R$ 500,00
+    const pinEditRes = await reqJson(
+      baseUrl,
+      'PUT',
+      `/api/sales/price-override/${pinDraftRes.body.overrideRequestId}`,
+      foxAdminToken,
+      {
+        bookQuantity: 2,
+        authorizedValue: 500,
+        reason: 'Book com pequena avaria na capa interna',
+      }
+    );
+    assert.equal(pinEditRes.status, 200, `Esperado 200 ao alterar PIN: ${JSON.stringify(pinEditRes.body)}`);
+    assert.match(pinEditRes.body.pin, /^\d{6}$/);
+    assert.notEqual(pinEditRes.body.pin, pinDraftRes.body.pin);
+
+    // Criar e REVOGAR (DELETE) um PIN para ficha FX-3 e garantir que PIN revogado seja bloqueado na venda!
+    const pinToRevokeRes = await reqJson(baseUrl, 'POST', '/api/sales/price-override/generate-pin', foxAdminToken, {
+      fichaCode: `FX-3${suffix}`,
+      bookQuantity: 1,
+      authorizedValue: 180,
+      reason: 'PIN temporario para teste de exclusao',
+    });
+    assert.equal(pinToRevokeRes.status, 201);
+    const delPinRes = await reqJson(
+      baseUrl,
+      'DELETE',
+      `/api/sales/price-override/${pinToRevokeRes.body.overrideRequestId}`,
+      foxAdminToken,
+      { reason: 'Desconto cancelado pelo gestor' }
+    );
+    assert.equal(delPinRes.status, 200);
+    assert.equal(delPinRes.body.revoked, true);
+
+    const revokedAttempt = await reqJson(baseUrl, 'POST', '/api/sales', seller1Token, {
+      clientId: client3Id,
+      city: 'Goiania',
+      value: 180,
+      bookQuantity: 1,
+      product: 'Book',
+      paymentMethod: 'PIX',
+      priceOverridePin: pinToRevokeRes.body.pin,
+    });
+    assert.equal(revokedAttempt.status, 400);
+    assert.equal(revokedAttempt.body.code, 'MINIMUM_BOOK_PRICE_NOT_MET');
+
+    // Vendedor envia venda com o PIN editado/atualizado -> LIBERADA!
     const okPinSale = await reqJson(baseUrl, 'POST', '/api/sales', seller1Token, {
       clientId: client2Id,
       city: 'Goiania',
@@ -325,7 +372,7 @@ describe('ETAPA 69 — Modelo Fox Fotos (Mensal, Sem Capa, Foto Opcional, PIN R$
       bookQuantity: 2,
       product: 'Book + Defeito',
       paymentMethod: 'PIX',
-      priceOverridePin: pinRes.body.pin,
+      priceOverridePin: pinEditRes.body.pin,
       priceOverrideReason: 'Liberado via PIN offline',
     });
     assert.equal(okPinSale.status, 201, `Esperado 201 com PIN offline: ${JSON.stringify(okPinSale.body)}`);

@@ -1007,10 +1007,18 @@ class _SaleTabState extends State<_SaleTab> {
 
   static const List<String> _productOptions = ['Book', 'Capa', 'Mídia', 'Defeito'];
   final Set<String> _selectedProducts = {'Book', 'Capa', 'Mídia'};
+  int _bookQuantity = 1;
 
-  bool get _hasCover => _selectedProducts.contains('Capa');
+  List<String> get _visibleProductOptions =>
+      CompanyFeaturesProvider.instance.current.estoqueCapas
+          ? _productOptions
+          : _productOptions.where((p) => p != 'Capa').toList();
+
+  bool get _hasCover =>
+      CompanyFeaturesProvider.instance.current.estoqueCapas &&
+      _selectedProducts.contains('Capa');
   String get _product =>
-      _productOptions.where(_selectedProducts.contains).join(' + ');
+      _visibleProductOptions.where(_selectedProducts.contains).join(' + ');
 
   File? _receiptPhoto;
 
@@ -1190,11 +1198,290 @@ class _SaleTabState extends State<_SaleTab> {
     return _parseCents(text) / 100.0;
   }
 
+  Future<Map<String, String>?> _showMinPriceOverrideDialog({
+    required double saleValue,
+    required int minUnitCents,
+    required int minTotalCents,
+  }) async {
+    final apiService = Provider.of<ApiService>(context, listen: false);
+    final clientId = widget.client['id']?.toString() ?? '';
+    final fichaRef = (widget.client['visibleCode'] ??
+            widget.client['sequenceNumber'] ??
+            clientId)
+        .toString();
+
+    // Checar automaticamente se já há aprovação online válida para esta ficha
+    try {
+      final approvedList = await apiService.getPriceOverrideRequests(
+        status: 'APPROVED',
+        clientId: clientId,
+      );
+      final saleCents = (saleValue * 100).round();
+      for (final req in approvedList) {
+        final reqQty = int.tryParse((req['bookQuantity'] ?? 1).toString()) ?? 1;
+        final reqValCents =
+            int.tryParse((req['requestedValueCents'] ?? 0).toString()) ?? 0;
+        if (reqQty == _bookQuantity && saleCents >= reqValCents) {
+          return {
+            'priceOverrideRequestId': req['id'].toString(),
+            'priceOverrideReason': (req['reason'] ?? 'Aprovação online do Admin').toString(),
+          };
+        }
+      }
+    } catch (_) {}
+
+    if (!mounted) return null;
+
+    final pinController = TextEditingController();
+    final reasonController = TextEditingController();
+    bool requestingOnline = false;
+    String? statusFeedback;
+    bool statusIsError = false;
+
+    return showDialog<Map<String, String>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF111C2D),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: BorderSide(color: Colors.amber.withOpacity(0.55)),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.lock_rounded, color: Colors.amberAccent, size: 22),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Valor Abaixo do Mínimo',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withOpacity(0.12),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.amber.withOpacity(0.45)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Ficha: $fichaRef · Quantidade: $_bookQuantity book(s)',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Mínimo exigido: R\$ ${(minTotalCents / 100.0).toStringAsFixed(2)} ($_bookQuantity × R\$ ${(minUnitCents / 100.0).toStringAsFixed(2)})',
+                        style: const TextStyle(
+                            color: Colors.amberAccent, fontSize: 12),
+                      ),
+                      Text(
+                        'Valor informado: R\$ ${saleValue.toStringAsFixed(2)}',
+                        style: const TextStyle(
+                            color: Colors.white70, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Para liberar esta venda (inclusive com defeito ou mídia), digite o PIN de 6 dígitos fornecido pelo Admin (funciona offline) ou peça liberação online:',
+                  style: TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: pinController,
+                  keyboardType: TextInputType.number,
+                  maxLength: 7,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 3,
+                  ),
+                  decoration: InputDecoration(
+                    labelText: 'PIN de Liberação (6 dígitos)',
+                    hintText: '000000',
+                    counterText: '',
+                    labelStyle: const TextStyle(color: Color(0xFF90CAF9)),
+                    hintStyle: const TextStyle(color: Colors.white24),
+                    filled: true,
+                    fillColor: Colors.white.withOpacity(0.06),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: reasonController,
+                  maxLines: 2,
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  decoration: InputDecoration(
+                    labelText: 'Motivo do desconto / exceção *',
+                    hintText: 'Ex: Book com pequeno defeito na impressão',
+                    labelStyle: const TextStyle(color: Color(0xFF90CAF9)),
+                    hintStyle: const TextStyle(color: Colors.white30, fontSize: 12),
+                    filled: true,
+                    fillColor: Colors.white.withOpacity(0.06),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+                if (statusFeedback != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: (statusIsError ? Colors.redAccent : Colors.green)
+                          .withOpacity(0.15),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: statusIsError ? Colors.redAccent : Colors.green,
+                      ),
+                    ),
+                    child: Text(
+                      statusFeedback!,
+                      style: TextStyle(
+                        color: statusIsError
+                            ? Colors.redAccent
+                            : Colors.greenAccent,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF4FC3F7),
+                    side: const BorderSide(color: Color(0xFF4FC3F7)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  icon: requestingOnline
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Color(0xFF4FC3F7),
+                          ),
+                        )
+                      : const Icon(Icons.notifications_active_rounded, size: 18),
+                  label: const Text(
+                    'Solicitar Liberação Online ao Admin',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                  onPressed: requestingOnline
+                      ? null
+                      : () async {
+                          final reason = reasonController.text.trim();
+                          if (reason.length < 3) {
+                            setDialogState(() {
+                              statusFeedback =
+                                  'Informe o motivo (mínimo 3 caracteres) para solicitar ao Admin.';
+                              statusIsError = true;
+                            });
+                            return;
+                          }
+                          setDialogState(() {
+                            requestingOnline = true;
+                            statusFeedback = null;
+                          });
+                          try {
+                            await apiService.requestPriceOverride(
+                              clientId: clientId,
+                              bookQuantity: _bookQuantity,
+                              requestedValue: saleValue,
+                              reason: reason,
+                            );
+                            setDialogState(() {
+                              requestingOnline = false;
+                              statusIsError = false;
+                              statusFeedback =
+                                  'Solicitação enviada! Assim que o Admin aprovar no painel (ou te passar o PIN), toque em Confirmar Venda novamente.';
+                            });
+                          } catch (e) {
+                            setDialogState(() {
+                              requestingOnline = false;
+                              statusIsError = true;
+                              statusFeedback =
+                                  'Sem sinal ou erro ao enviar online (${UIHelpers.friendlyError(e)}). Peça o PIN de 6 dígitos por telefone/WhatsApp.';
+                            });
+                          }
+                        },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(null),
+              child: const Text('Cancelar',
+                  style: TextStyle(color: Colors.white54)),
+            ),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF2E7D32),
+                foregroundColor: Colors.white,
+              ),
+              icon: const Icon(Icons.vpn_key_rounded, size: 16),
+              label: const Text('Liberar com PIN'),
+              onPressed: () {
+                final cleanPin =
+                    pinController.text.replaceAll(RegExp(r'\D'), '');
+                if (cleanPin.length != 6) {
+                  setDialogState(() {
+                    statusFeedback =
+                        'Digite os 6 dígitos do PIN informado pelo Admin.';
+                    statusIsError = true;
+                  });
+                  return;
+                }
+                Navigator.of(ctx).pop({
+                  'priceOverridePin': cleanPin,
+                  'priceOverrideReason': reasonController.text.trim().isNotEmpty
+                      ? reasonController.text.trim()
+                      : 'Liberado com PIN de 6 dígitos do Admin',
+                });
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _submit() async {
     if (_isLoading) return;
+    final features = CompanyFeaturesProvider.instance.current;
+    final regime = CompanyFeaturesProvider.instance.regime;
     if (_selectedProducts.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Selecione ao menos um item de Produto (Book, Capa, Mídia ou Defeito).'),
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(features.estoqueCapas
+              ? 'Selecione ao menos um item de Produto (Book, Capa, Mídia ou Defeito).'
+              : 'Selecione ao menos um item de Produto (Book, Mídia ou Defeito).'),
           backgroundColor: Colors.red));
       return;
     }
@@ -1354,13 +1641,31 @@ class _SaleTabState extends State<_SaleTab> {
       }
     }
 
-    if (_receiptPhoto == null) {
+    if (regime.requireSaleReceiptPhoto && _receiptPhoto == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content:
               Text('Tire a foto do comprovante antes de confirmar a venda.'),
           backgroundColor: Colors.orange));
       return;
     }
+
+    // Trava de preço mínimo (minBookSalePriceCents × _bookQuantity) para vendedores
+    Map<String, String>? overrideData;
+    if (!widget.isAdmin &&
+        regime.minBookSalePriceEnabled &&
+        regime.minBookSalePriceCents != null &&
+        regime.minBookSalePriceCents! > 0) {
+      final minTotalCents = regime.minBookSalePriceCents! * _bookQuantity;
+      if (totalCents < minTotalCents) {
+        overrideData = await _showMinPriceOverrideDialog(
+          saleValue: valor,
+          minUnitCents: regime.minBookSalePriceCents!,
+          minTotalCents: minTotalCents,
+        );
+        if (overrideData == null || !mounted) return;
+      }
+    }
+
     setState(() => _isLoading = true);
 
     try {
@@ -1376,6 +1681,7 @@ class _SaleTabState extends State<_SaleTab> {
         'clientId': widget.client['id'],
         'city': widget.client['city'] ?? '',
         'value': valor,
+        'bookQuantity': _bookQuantity,
         'product': _product,
         'hasCover': _hasCover,
         'status': 'PRONTO',
@@ -1385,6 +1691,12 @@ class _SaleTabState extends State<_SaleTab> {
         'payments': paymentsList,
         'reportNotes': _observacoesController.text.trim(),
         if (creditPayload != null) 'credit': creditPayload,
+        if (overrideData != null && overrideData['priceOverridePin'] != null)
+          'priceOverridePin': overrideData['priceOverridePin'],
+        if (overrideData != null && overrideData['priceOverrideRequestId'] != null)
+          'priceOverrideRequestId': overrideData['priceOverrideRequestId'],
+        if (overrideData != null && overrideData['priceOverrideReason'] != null)
+          'priceOverrideReason': overrideData['priceOverrideReason'],
       };
 
       String? saleId;
@@ -1396,17 +1708,21 @@ class _SaleTabState extends State<_SaleTab> {
         }
       } on ApiRequestException catch (e) {
         if (!e.retryable) rethrow;
-        final storageDir = await getApplicationSupportDirectory();
-        final pendingDir = Directory(
-            '${storageDir.path}${Platform.pathSeparator}pending_receipts');
-        await pendingDir.create(recursive: true);
-        final persistedReceipt = await _receiptPhoto!.copy(
-          '${pendingDir.path}${Platform.pathSeparator}${widget.client['id']}_receipt_${SyncService.generateUuid()}.jpg',
-        );
-        final queued = await syncService.addPendingRequest('REGISTER_SALE', {
-          ...payload,
-          'pendingReceiptPath': persistedReceipt.path,
-        });
+        File? persistedReceipt;
+        final queuePayload = <String, dynamic>{...payload};
+        if (_receiptPhoto != null) {
+          final storageDir = await getApplicationSupportDirectory();
+          final pendingDir = Directory(
+              '${storageDir.path}${Platform.pathSeparator}pending_receipts');
+          await pendingDir.create(recursive: true);
+          persistedReceipt = await _receiptPhoto!.copy(
+            '${pendingDir.path}${Platform.pathSeparator}${widget.client['id']}_receipt_${SyncService.generateUuid()}.jpg',
+          );
+          queuePayload['pendingReceiptPath'] = persistedReceipt.path;
+        } else if (!regime.requireSaleReceiptPhoto) {
+          queuePayload['receiptExempt'] = true;
+        }
+        final queued = await syncService.addPendingRequest('REGISTER_SALE', queuePayload);
         if (queued) {
           if (mounted) {
             setState(() {
@@ -1423,7 +1739,7 @@ class _SaleTabState extends State<_SaleTab> {
           }
         } else {
           try {
-            if (await persistedReceipt.exists()) {
+            if (persistedReceipt != null && await persistedReceipt.exists()) {
               await persistedReceipt.delete();
             }
           } catch (_) {}
@@ -1883,7 +2199,7 @@ class _SaleTabState extends State<_SaleTab> {
           Wrap(
             spacing: 8,
             runSpacing: 8,
-            children: _productOptions.map((item) {
+            children: _visibleProductOptions.map((item) {
               final isSelected = _selectedProducts.contains(item);
               final isDefect = item == 'Defeito';
               final activeColor =
@@ -1915,7 +2231,84 @@ class _SaleTabState extends State<_SaleTab> {
               );
             }).toList(),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 14),
+
+          // 1.5 Quantidade de Books + Alerta de Preço Mínimo (quando ativo)
+          Builder(
+            builder: (context) {
+              final regime = context.watch<CompanyFeaturesProvider>().regime;
+              final minUnitCents = regime.minBookSalePriceCents ?? 0;
+              final showMinBanner =
+                  regime.minBookSalePriceEnabled && minUnitCents > 0;
+              return Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.white.withOpacity(0.04),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: showMinBanner
+                        ? Colors.amber.withOpacity(0.4)
+                        : Colors.white12,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.menu_book_rounded,
+                            color: Color(0xFF4FC3F7), size: 18),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Quantidade de Books',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.remove_circle_outline_rounded,
+                              color: Colors.white70),
+                          onPressed: _bookQuantity > 1
+                              ? () => setState(() => _bookQuantity--)
+                              : null,
+                        ),
+                        Text(
+                          '$_bookQuantity',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.add_circle_outline_rounded,
+                              color: Color(0xFF4FC3F7)),
+                          onPressed: _bookQuantity < 50
+                              ? () => setState(() => _bookQuantity++)
+                              : null,
+                        ),
+                      ],
+                    ),
+                    if (showMinBanner)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2, bottom: 2),
+                        child: Text(
+                          'Preço mínimo da empresa: R\$ ${((minUnitCents * _bookQuantity) / 100.0).toStringAsFixed(2)} ($_bookQuantity × R\$ ${(minUnitCents / 100.0).toStringAsFixed(2)}). Abaixo disso exige aprovação ou PIN do Admin.',
+                          style: const TextStyle(
+                              color: Colors.amberAccent, fontSize: 11),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 16),
 
           // 2. Valor da Venda
           ConstrainedBox(
@@ -1959,44 +2352,100 @@ class _SaleTabState extends State<_SaleTab> {
 
           // 6. Comprovante e Confirmação
           const SizedBox(height: 24),
-          const Text('Comprovante de pagamento (obrigatório)',
-              style: TextStyle(
-                  color: Color(0xFF90CAF9),
-                  fontWeight: FontWeight.bold,
-                  fontSize: 14)),
-          const SizedBox(height: 12),
-          if (_receiptPhoto != null) ...[
-            ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Image.file(_receiptPhoto!,
-                  height: 140, width: double.infinity, fit: BoxFit.cover),
-            ),
-            TextButton.icon(
-              onPressed: _takeReceiptPhoto,
-              icon: const Icon(Icons.camera_alt, color: Color(0xFF4FC3F7)),
-              label: const Text('Tirar outra foto',
-                  style: TextStyle(color: Color(0xFF4FC3F7))),
-            ),
-          ] else ...[
-            OutlinedButton.icon(
-              onPressed: _takeReceiptPhoto,
-              icon: const Icon(Icons.camera_alt, color: Color(0xFF4FC3F7)),
-              label: const Text('Tirar foto do comprovante',
-                  style: TextStyle(color: Color(0xFF4FC3F7))),
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(double.infinity, 56),
-                side: const BorderSide(color: Color(0xFF4FC3F7)),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
-              ),
-            ),
-          ],
-          const SizedBox(height: 16),
-          _confirmButton(
-            isLoading: _isLoading,
-            onPressed: _submit,
-            label: 'Confirmar Venda com Comprovante',
-            colors: const [Color(0xFF2E7D32), Color(0xFF66BB6A)],
+          Builder(
+            builder: (context) {
+              final requirePhoto = context
+                  .watch<CompanyFeaturesProvider>()
+                  .regime
+                  .requireSaleReceiptPhoto;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    requirePhoto
+                        ? 'Comprovante de pagamento (obrigatório)'
+                        : 'Foto do Comprovante (Opcional — Respaldo)',
+                    style: TextStyle(
+                      color: requirePhoto
+                          ? const Color(0xFF90CAF9)
+                          : const Color(0xFF34D399),
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                    ),
+                  ),
+                  if (!requirePhoto)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 4),
+                      child: Text(
+                        'Maquininha integrada: você pode finalizar a venda sem foto ou tirar uma foto opcional como respaldo.',
+                        style: TextStyle(color: Colors.white54, fontSize: 11.5),
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                  if (_receiptPhoto != null) ...[
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.file(_receiptPhoto!,
+                          height: 140, width: double.infinity, fit: BoxFit.cover),
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        TextButton.icon(
+                          onPressed: _takeReceiptPhoto,
+                          icon: const Icon(Icons.camera_alt,
+                              color: Color(0xFF4FC3F7)),
+                          label: const Text('Tirar outra foto',
+                              style: TextStyle(color: Color(0xFF4FC3F7))),
+                        ),
+                        if (!requirePhoto)
+                          TextButton.icon(
+                            onPressed: () =>
+                                setState(() => _receiptPhoto = null),
+                            icon: const Icon(Icons.delete_outline,
+                                color: Colors.redAccent),
+                            label: const Text('Remover',
+                                style: TextStyle(color: Colors.redAccent)),
+                          ),
+                      ],
+                    ),
+                  ] else ...[
+                    OutlinedButton.icon(
+                      onPressed: _takeReceiptPhoto,
+                      icon: const Icon(Icons.camera_alt,
+                          color: Color(0xFF4FC3F7)),
+                      label: Text(
+                        requirePhoto
+                            ? 'Tirar foto do comprovante'
+                            : 'Anexar foto opcional (respaldo)',
+                        style: const TextStyle(color: Color(0xFF4FC3F7)),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(double.infinity, 52),
+                        side: BorderSide(
+                          color: requirePhoto
+                              ? const Color(0xFF4FC3F7)
+                              : Colors.white24,
+                        ),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  _confirmButton(
+                    isLoading: _isLoading,
+                    onPressed: _submit,
+                    label: requirePhoto
+                        ? 'Confirmar Venda com Comprovante'
+                        : (_receiptPhoto != null
+                            ? 'Confirmar Venda com Foto'
+                            : 'Confirmar Venda'),
+                    colors: const [Color(0xFF2E7D32), Color(0xFF66BB6A)],
+                  ),
+                ],
+              );
+            },
           ),
         ],
       ),

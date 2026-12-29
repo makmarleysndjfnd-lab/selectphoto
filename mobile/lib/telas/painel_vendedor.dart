@@ -17,6 +17,8 @@ import 'tela_cadastro_custos.dart';
 import 'tela_sincronizacao.dart';
 import 'tela_carteira_crediario_vendedor.dart';
 import 'tela_meus_vales.dart';
+import 'tela_extrato_mensal_vendedor.dart';
+import 'tela_arquivo_pdfs_365d.dart';
 import '../utils/lumora_theme.dart';
 import '../widgets/transfer_capas_dialog.dart';
 import '../provedores/provedor_funcionalidades_empresa.dart';
@@ -1097,7 +1099,9 @@ class _SellerDashboardState extends State<SellerDashboard>
   }
 
   Widget _buildTopQuickActionsBar() {
-    final features = context.watch<CompanyFeaturesProvider>().current;
+    final provider = context.watch<CompanyFeaturesProvider>();
+    final features = provider.current;
+    final regime = provider.regime;
     final buttons = <Widget>[
       if (features.crediario)
         _buildTopActionButton(
@@ -1164,12 +1168,40 @@ class _SellerDashboardState extends State<SellerDashboard>
       if (features.valesPendencias)
         _buildTopActionButton(
           icon: Icons.account_balance_rounded,
-          label: 'Meus Vales /\nPendências',
+          label: 'Meus Vales /\nSolicitar',
           accentColor: const Color(0xFF00E5FF),
           onTap: () {
             Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const TelaMeusVales()),
+            );
+          },
+        ),
+      if (regime.isMonthly && regime.showMonthlyExtractToStaff)
+        _buildTopActionButton(
+          icon: Icons.calendar_month_rounded,
+          label: 'Meu Extrato\nMensal',
+          accentColor: const Color(0xFF10B981),
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const TelaExtratoMensalVendedor(),
+              ),
+            );
+          },
+        ),
+      if (features.valesPendencias || regime.isMonthly)
+        _buildTopActionButton(
+          icon: Icons.picture_as_pdf_rounded,
+          label: 'Meus PDFs\n(365 dias)',
+          accentColor: const Color(0xFF38BDF8),
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const TelaArquivoPdfs365d(isAdmin: false),
+              ),
             );
           },
         ),

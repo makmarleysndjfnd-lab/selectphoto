@@ -1,7 +1,10 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../servicos/servico_api.dart';
+import '../widgets/fullscreen_signature_screen.dart';
+import 'tela_arquivo_pdfs_365d.dart';
 
 class TelaMeusVales extends StatefulWidget {
   const TelaMeusVales({super.key});
@@ -50,6 +53,187 @@ class _TelaMeusValesState extends State<TelaMeusVales> {
   String _fmtCents(int cents) {
     return NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$')
         .format(cents / 100.0);
+  }
+
+  Future<void> _openRequestAdvanceModal() async {
+    final valCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
+    bool submitting = false;
+
+    await showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) => AlertDialog(
+          backgroundColor: _cardDark,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: _cyan.withOpacity(0.5)),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.request_quote_rounded, color: _cyan),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Solicitar Vale (com Assinatura)',
+                  style: TextStyle(color: Colors.white, fontSize: 15.5),
+                ),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Informe o valor e o motivo. Você assinará em tela cheia e o pedido seguirá para aprovação do Admin.',
+                style: TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: valCtrl,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                style: const TextStyle(color: Colors.white),
+                decoration: InputDecoration(
+                  labelText: 'Valor do Vale (R\$) *',
+                  labelStyle: const TextStyle(color: _cyan),
+                  filled: true,
+                  fillColor: _bgDark,
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: descCtrl,
+                maxLines: 2,
+                style: const TextStyle(color: Colors.white),
+                decoration: InputDecoration(
+                  labelText: 'Motivo / Descrição *',
+                  hintText: 'Ex: Adiantamento de viagem / combustível',
+                  labelStyle: const TextStyle(color: _cyan),
+                  hintStyle: const TextStyle(color: Colors.white30),
+                  filled: true,
+                  fillColor: _bgDark,
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: submitting ? null : () => Navigator.of(ctx).pop(),
+              child: const Text('Cancelar',
+                  style: TextStyle(color: Colors.white54)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: _cyan,
+                foregroundColor: Colors.black,
+              ),
+              onPressed: submitting
+                  ? null
+                  : () async {
+                      final amount = double.tryParse(
+                              valCtrl.text.trim().replaceAll(',', '.')) ??
+                          0;
+                      final desc = descCtrl.text.trim();
+                      if (amount <= 0 || desc.length < 3) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                                'Informe valor válido e motivo (mín. 3 caracteres).'),
+                            backgroundColor: Colors.orange,
+                          ),
+                        );
+                        return;
+                      }
+                      final bytes = await FullscreenSignatureScreen.open(
+                        context,
+                        title: 'Assinatura do Vale',
+                        instructions:
+                            'Confirmo a solicitação do vale de ${_fmtCents((amount * 100).round())} ($desc) para desconto no fechamento.',
+                      );
+                      if (bytes == null || bytes.isEmpty) return;
+
+                      setDialogState(() => submitting = true);
+                      try {
+                        await _api.requestStaffAdvance(
+                          amount: amount,
+                          description: desc,
+                          signatureDataUrl:
+                              'data:image/png;base64,${base64Encode(bytes)}',
+                        );
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                  'Solicitação de vale enviada para aprovação do Admin!'),
+                              backgroundColor: Colors.green,
+                            ),
+                          );
+                        }
+                        _load();
+                      } catch (e) {
+                        setDialogState(() => submitting = false);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(e
+                                  .toString()
+                                  .replaceFirst('Exception: ', '')),
+                              backgroundColor: Colors.redAccent,
+                            ),
+                          );
+                        }
+                      }
+                    },
+              child: const Text('Assinar e Enviar',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _signRemoteAdvance(Map<String, dynamic> entry) async {
+    final amt = int.tryParse((entry['amountCents'] ?? 0).toString()) ?? 0;
+    final notes = (entry['notes'] ?? 'Vale').toString();
+    final bytes = await FullscreenSignatureScreen.open(
+      context,
+      title: 'Assinar Vale Lançado',
+      instructions:
+          'Confirmo o recebimento do vale de ${_fmtCents(amt)} ($notes). Um PDF oficial será salvo por 365 dias.',
+    );
+    if (bytes == null || bytes.isEmpty) return;
+    try {
+      await _api.signStaffAdvance(
+        entry['id'].toString(),
+        signatureDataUrl: 'data:image/png;base64,${base64Encode(bytes)}',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Vale assinado com sucesso e PDF gerado!'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+      _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
   }
 
   String _categoryLabel(String category) {
@@ -101,10 +285,28 @@ class _TelaMeusValesState extends State<TelaMeusVales> {
         iconTheme: const IconThemeData(color: _cyan),
         actions: [
           IconButton(
+            icon: const Icon(Icons.picture_as_pdf_rounded, color: _cyan),
+            tooltip: 'Meus PDFs (365 dias)',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const TelaArquivoPdfs365d(isAdmin: false),
+              ),
+            ),
+          ),
+          IconButton(
             icon: const Icon(Icons.refresh_rounded, color: _cyan),
             onPressed: _load,
           ),
         ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        backgroundColor: _cyan,
+        foregroundColor: Colors.black,
+        icon: const Icon(Icons.add_rounded),
+        label: const Text('Solicitar Vale',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        onPressed: _openRequestAdvanceModal,
       ),
       body: RefreshIndicator(
         onRefresh: _load,
@@ -306,6 +508,41 @@ class _TelaMeusValesState extends State<TelaMeusVales> {
                                     ),
                                   ],
                                 ),
+                                if ((e['status'] ?? '').toString() ==
+                                    'PENDING_STAFF_SIGNATURE' ||
+                                    (e['status'] ?? '').toString() ==
+                                        'PENDING_SIGNATURE') ...[
+                                  const SizedBox(height: 6),
+                                  SizedBox(
+                                    width: double.infinity,
+                                    child: ElevatedButton.icon(
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: const Color(0xFFF59E0B),
+                                        foregroundColor: Colors.black,
+                                      ),
+                                      onPressed: () => _signRemoteAdvance(e),
+                                      icon: const Icon(Icons.draw_rounded,
+                                          size: 16),
+                                      label: const Text(
+                                        'Assinar Vale Agora',
+                                        style: TextStyle(
+                                            fontWeight: FontWeight.bold),
+                                      ),
+                                    ),
+                                  ),
+                                ] else if ((e['status'] ?? '').toString() ==
+                                    'PENDING_ADMIN_APPROVAL') ...[
+                                  const Padding(
+                                    padding: EdgeInsets.only(top: 4),
+                                    child: Text(
+                                      'Aguardando aprovação do Admin',
+                                      style: TextStyle(
+                                          color: Color(0xFF38BDF8),
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                ],
                                 const SizedBox(height: 4),
                                 Text(
                                   dt != null ? df.format(dt) : '-',

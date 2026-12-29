@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../servicos/servico_api.dart';
+import '../provedores/provedor_funcionalidades_empresa.dart';
 
 class TelaConfigOperacionalEmpresa extends StatefulWidget {
   final String? companyId;
@@ -81,6 +82,18 @@ class _TelaConfigOperacionalEmpresaState
   final TextEditingController _maxSimultaneousBooksCtrl =
       TextEditingController();
 
+  // Bloco 0 (Etapa 69/70): Regime de Fechamento, Comprovante, Trava Mínima & Vales
+  String _closingMode = 'DAILY';
+  int _closingCycleDay = 1;
+  bool _requireSaleReceiptPhoto = true;
+  bool _minBookSalePriceEnabled = false;
+  final TextEditingController _minBookSalePriceCtrl =
+      TextEditingController(text: '300.00');
+  bool _requireAdvanceSignature = false;
+  bool _autoDeductAdvancesOnClosing = false;
+  bool _showMonthlyExtractToStaff = true;
+  bool _enableBaseSalaryField = false;
+
   // Bloco 4: Modelos de WhatsApp
   final TextEditingController _waCreditCtrl = TextEditingController();
   final TextEditingController _waAdvanceCtrl = TextEditingController();
@@ -134,6 +147,7 @@ class _TelaConfigOperacionalEmpresaState
     _creditSerasaDaysCtrl.dispose();
     _maxBatchReturnDaysCtrl.dispose();
     _maxSimultaneousBooksCtrl.dispose();
+    _minBookSalePriceCtrl.dispose();
     _waCreditCtrl.dispose();
     _waAdvanceCtrl.dispose();
     _waPostSaleCtrl.dispose();
@@ -247,8 +261,27 @@ class _TelaConfigOperacionalEmpresaState
     _sacWhatsappCtrl.text = (data['sacWhatsapp'] ?? '').toString();
     _footerTextCtrl.text = (data['qrReceiptFooterText'] ?? '').toString();
 
+    final rawMinCents =
+        int.tryParse((data['minBookSalePriceCents'] ?? '').toString());
+    _minBookSalePriceCtrl.text = (rawMinCents != null && rawMinCents > 0)
+        ? (rawMinCents / 100.0).toStringAsFixed(2)
+        : '300.00';
+
     if (!mounted) return;
     setState(() {
+      final rawMode =
+          (data['closingMode'] ?? 'DAILY').toString().trim().toUpperCase();
+      _closingMode = rawMode == 'MONTHLY' ? 'MONTHLY' : 'DAILY';
+      final rawCycleDay =
+          int.tryParse((data['closingCycleDay'] ?? '1').toString()) ?? 1;
+      _closingCycleDay =
+          (rawCycleDay >= 0 && rawCycleDay <= 28) ? rawCycleDay : 1;
+      _requireSaleReceiptPhoto = data['requireSaleReceiptPhoto'] != false;
+      _minBookSalePriceEnabled = data['minBookSalePriceEnabled'] == true;
+      _requireAdvanceSignature = data['requireAdvanceSignature'] == true;
+      _autoDeductAdvancesOnClosing = data['autoDeductAdvancesOnClosing'] == true;
+      _showMonthlyExtractToStaff = data['showMonthlyExtractToStaff'] != false;
+      _enableBaseSalaryField = data['enableBaseSalaryField'] == true;
       _photographerCommType =
           (data['photographerCommissionType'] ?? 'FIXED_PER_BOOK')
               .toString()
@@ -461,9 +494,30 @@ class _TelaConfigOperacionalEmpresaState
       }
     }
 
+    int? minBookPriceCents;
+    if (_minBookSalePriceEnabled) {
+      final rawMin =
+          double.tryParse(_minBookSalePriceCtrl.text.trim().replaceAll(',', '.'));
+      if (rawMin == null || rawMin <= 0) {
+        _showMsg('Valor mínimo por book deve ser maior que R\$ 0,00.',
+            isError: true);
+        return;
+      }
+      minBookPriceCents = (rawMin * 100).round();
+    }
+
     setState(() => _saving = true);
     try {
       final payload = {
+        'closingMode': _closingMode,
+        'closingCycleDay': _closingCycleDay,
+        'requireSaleReceiptPhoto': _requireSaleReceiptPhoto,
+        'minBookSalePriceEnabled': _minBookSalePriceEnabled,
+        'minBookSalePriceCents': minBookPriceCents,
+        'requireAdvanceSignature': _requireAdvanceSignature,
+        'autoDeductAdvancesOnClosing': _autoDeductAdvancesOnClosing,
+        'showMonthlyExtractToStaff': _showMonthlyExtractToStaff,
+        'enableBaseSalaryField': _enableBaseSalaryField,
         'virginCompanyCarCommissionPercent': virginCompany,
         'virginOwnCarCommissionPercent': virginOwn,
         'reboloCompanyCarCommissionPercent': reboloCompany,
@@ -510,6 +564,9 @@ class _TelaConfigOperacionalEmpresaState
               widget.companyId!, payload)
           : await _api.saveCompanyOperationalConfig(payload);
       _applyDto(saved);
+      if (!_isSuperAdminMode) {
+        await CompanyFeaturesProvider.instance.applyFromPayload(saved);
+      }
       if (mounted) {
         setState(() => _saving = false);
         _showMsg(
@@ -984,9 +1041,121 @@ class _TelaConfigOperacionalEmpresaState
               : ListView(
                   padding: const EdgeInsets.all(16),
                   children: [
-                    // 1. Comissões da Equipe + Fotógrafo + Exceções por Vendedor
+                    // 0. Regime de Fechamento, Comprovante, Trava Mínima & Vales
                     _collapsibleSection(
                       initiallyExpanded: true,
+                      icon: Icons.calendar_month_rounded,
+                      title: 'Regime de Fechamento, Foto, Preço Mínimo e Vales',
+                      subtitle:
+                          'Fechamento Diário ou Mensal (dia de corte), foto opcional, trava de preço + PIN e assinatura de vales.',
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          DropdownButtonFormField<String>(
+                            value: _closingMode,
+                            dropdownColor: _cardBg,
+                            style: const TextStyle(color: Colors.white, fontSize: 13),
+                            decoration: InputDecoration(
+                              labelText: 'Regime de Fechamento da Equipe',
+                              labelStyle: const TextStyle(color: _accentSoft),
+                              filled: true,
+                              fillColor: _bg,
+                              border: const OutlineInputBorder(),
+                            ),
+                            items: const [
+                              DropdownMenuItem(
+                                value: 'DAILY',
+                                child: Text('Diário (Modelo Hiper Photos)'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'MONTHLY',
+                                child: Text('Mensal / Período (Modelo Fox Fotos)'),
+                              ),
+                            ],
+                            onChanged: (v) {
+                              if (v != null) setState(() => _closingMode = v);
+                            },
+                          ),
+                          if (_closingMode == 'MONTHLY') ...[
+                            const SizedBox(height: 12),
+                            DropdownButtonFormField<int>(
+                              value: _closingCycleDay,
+                              dropdownColor: _cardBg,
+                              style: const TextStyle(color: Colors.white, fontSize: 13),
+                              decoration: InputDecoration(
+                                labelText: 'Dia de Corte do Ciclo Mensal',
+                                labelStyle: const TextStyle(color: _accentSoft),
+                                filled: true,
+                                fillColor: _bg,
+                                border: const OutlineInputBorder(),
+                              ),
+                              items: [
+                                const DropdownMenuItem(
+                                  value: 0,
+                                  child: Text('Último dia do mês (automático)'),
+                                ),
+                                ...List.generate(
+                                  28,
+                                  (i) => DropdownMenuItem(
+                                    value: i + 1,
+                                    child: Text('Dia ${i + 1} (de ${i + 1} a ${i + 1})'),
+                                  ),
+                                ),
+                              ],
+                              onChanged: (v) {
+                                if (v != null) setState(() => _closingCycleDay = v);
+                              },
+                            ),
+                          ],
+                          const SizedBox(height: 8),
+                          _qrToggle(
+                            'Exigir foto do comprovante na venda',
+                            _requireSaleReceiptPhoto,
+                            (v) => setState(() => _requireSaleReceiptPhoto = v),
+                          ),
+                          _qrToggle(
+                            'Ativar trava de preço mínimo por book (com PIN)',
+                            _minBookSalePriceEnabled,
+                            (v) => setState(() => _minBookSalePriceEnabled = v),
+                          ),
+                          if (_minBookSalePriceEnabled) ...[
+                            const SizedBox(height: 8),
+                            _darkField(
+                              controller: _minBookSalePriceCtrl,
+                              label: 'Valor Mínimo por Book (R\$)',
+                              hint: 'Ex: 300.00',
+                              keyboardType: const TextInputType.numberWithOptions(
+                                decimal: true,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                          _qrToggle(
+                            'Exigir assinatura digital no vale',
+                            _requireAdvanceSignature,
+                            (v) => setState(() => _requireAdvanceSignature = v),
+                          ),
+                          _qrToggle(
+                            'Desconto integral automático de vales no fechamento',
+                            _autoDeductAdvancesOnClosing,
+                            (v) => setState(() => _autoDeductAdvancesOnClosing = v),
+                          ),
+                          _qrToggle(
+                            'Exibir extrato mensal no app do funcionário',
+                            _showMonthlyExtractToStaff,
+                            (v) => setState(() => _showMonthlyExtractToStaff = v),
+                          ),
+                          _qrToggle(
+                            'Habilitar salário base fixo no cadastro de funcionário',
+                            _enableBaseSalaryField,
+                            (v) => setState(() => _enableBaseSalaryField = v),
+                          ),
+                        ],
+                      ),
+                    ),
+                    // 1. Comissões da Equipe + Fotógrafo + Exceções por Vendedor
+                    _collapsibleSection(
+                      initiallyExpanded: false,
                       icon: Icons.percent_rounded,
                       title: 'Comissões da Equipe',
                       subtitle:

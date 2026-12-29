@@ -147,26 +147,23 @@ export async function generateAdminOfflinePin(params: {
   });
 
   const expiresAt = new Date(Date.now() + 36 * 60 * 60 * 1000);
-  let requestRecord: any = null;
-  if (client && client.assignedSellerId) {
-    requestRecord = await prisma.salePriceOverrideRequest.create({
-      data: {
-        companyId: params.companyId,
-        clientId: client.id,
-        sellerId: client.assignedSellerId,
-        bookQuantity: qty,
-        requestedValueCents: cents,
-        minimumRequiredCents: cents,
-        reason,
-        status: 'APPROVED',
-        approvedByUserId: params.adminUserId,
-        approvedByName: params.adminName,
-        approvedAt: new Date(),
-        pinCodeHash: hashPinForAudit(pin),
-        expiresAt,
-      },
-    });
-  }
+  const requestRecord = await prisma.salePriceOverrideRequest.create({
+    data: {
+      companyId: params.companyId,
+      clientId: client?.id || canonicalRef,
+      sellerId: client?.assignedSellerId || params.adminUserId,
+      bookQuantity: qty,
+      requestedValueCents: cents,
+      minimumRequiredCents: cents,
+      reason,
+      status: 'APPROVED',
+      approvedByUserId: params.adminUserId,
+      approvedByName: params.adminName,
+      approvedAt: new Date(),
+      pinCodeHash: hashPinForAudit(pin),
+      expiresAt,
+    },
+  });
 
   await recordOperationalAuditEvent({
     companyId: params.companyId,
@@ -262,6 +259,25 @@ export async function resolveSalePriceOverrideApproval(params: {
 
   // 2. Verificar PIN offline de 6 dígitos (HMAC determinístico para ficha + qtd + valor)
   if (params.priceOverridePin && String(params.priceOverridePin).trim().length > 0) {
+    const pinHash = hashPinForAudit(params.priceOverridePin);
+    const revokedReq = await params.tx.salePriceOverrideRequest.findFirst({
+      where: {
+        companyId: params.companyId,
+        pinCodeHash: pinHash,
+        status: { in: ['REJECTED', 'CANCELLED'] },
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+    if (revokedReq) {
+      return {
+        approved: false,
+        approvedById: null,
+        reason: null,
+        pinUsed: false,
+        consumedRequestId: null,
+      };
+    }
+
     const check = verifyOfflinePriceOverridePin({
       pin: params.priceOverridePin,
       companyId: params.companyId,
@@ -270,7 +286,6 @@ export async function resolveSalePriceOverrideApproval(params: {
       saleValueCents: params.saleValueCents,
     });
     if (check.valid) {
-      const pinHash = hashPinForAudit(params.priceOverridePin);
       const matchingReq = await params.tx.salePriceOverrideRequest.findFirst({
         where: {
           companyId: params.companyId,
@@ -299,4 +314,166 @@ export async function resolveSalePriceOverrideApproval(params: {
     pinUsed: false,
     consumedRequestId: null,
   };
+}
+
+export async function updateAdminPriceOverridePin(params: {
+  companyId: string;
+  requestId: string;
+  bookQuantity?: number;
+  authorizedValueCents?: number;
+  reason?: string;
+  adminUserId: string;
+  adminName: string;
+  ipAddress?: string | null;
+}) {
+  const existing = await prisma.salePriceOverrideRequest.findFirst({
+    where: { id: params.requestId, companyId: params.companyId },
+  });
+  if (!existing) {
+    throw Object.assign(new Error('Liberação / PIN não encontrado.'), { status: 404 });
+  }
+  if (existing.status === 'CONSUMED') {
+    throw Object.assign(new Error('Este PIN/liberação já foi utilizado em uma venda e não pode ser alterado.'), {
+      status: 409,
+    });
+  }
+
+  const nextQty =
+    params.bookQuantity !== undefined
+      ? Math.max(1, Math.min(100, Math.round(Number(params.bookQuantity))))
+      : existing.bookQuantity;
+  const nextCents =
+    params.authorizedValueCents !== undefined
+      ? Math.round(Number(params.authorizedValueCents))
+      : existing.requestedValueCents;
+  if (!Number.isFinite(nextCents) || nextCents <= 0) {
+    throw Object.assign(new Error('Valor autorizado deve ser maior que zero.'), { status: 400 });
+  }
+  const nextReason =
+    params.reason !== undefined && params.reason.trim().length >= 3
+      ? params.reason.trim()
+      : existing.reason;
+
+  const client = await prisma.client.findFirst({
+    where: {
+      companyId: params.companyId,
+      OR: [
+        { id: existing.clientId },
+        { visibleCode: { equals: existing.clientId, mode: 'insensitive' } },
+        { sequenceNumber: { equals: existing.clientId, mode: 'insensitive' } },
+      ],
+    },
+    select: { id: true, name: true, visibleCode: true, sequenceNumber: true },
+  });
+
+  const canonicalRef = client?.visibleCode || client?.sequenceNumber || existing.clientId;
+  const dayBucketBrt = getBrtYmd();
+  const newPin = computeOfflinePriceOverridePin({
+    companyId: params.companyId,
+    fichaRef: canonicalRef,
+    bookQuantity: nextQty,
+    authorizedValueCents: nextCents,
+    dayBucketBrt,
+  });
+  const expiresAt = new Date(Date.now() + 36 * 60 * 60 * 1000);
+
+  const updated = await prisma.salePriceOverrideRequest.update({
+    where: { id: existing.id },
+    data: {
+      bookQuantity: nextQty,
+      requestedValueCents: nextCents,
+      reason: nextReason,
+      status: 'APPROVED',
+      approvedByUserId: params.adminUserId,
+      approvedByName: params.adminName,
+      approvedAt: new Date(),
+      pinCodeHash: hashPinForAudit(newPin),
+      expiresAt,
+      rejectionReason: null,
+    },
+  });
+
+  await recordOperationalAuditEvent({
+    companyId: params.companyId,
+    category: 'DISCOUNT',
+    action: 'SALE_PRICE_OVERRIDE_PIN_UPDATED',
+    entityType: 'SalePriceOverrideRequest',
+    entityReference: canonicalRef,
+    entityId: updated.id,
+    previousValues: {
+      bookQuantity: existing.bookQuantity,
+      requestedValueCents: existing.requestedValueCents,
+      reason: existing.reason,
+    },
+    newValues: {
+      bookQuantity: nextQty,
+      requestedValueCents: nextCents,
+      reason: nextReason,
+      pinHash: hashPinForAudit(newPin),
+    },
+    reason: nextReason,
+    authorUserId: params.adminUserId,
+    authorName: params.adminName,
+    authorRole: 'ADMIN',
+    ipAddress: params.ipAddress || null,
+  });
+
+  return {
+    request: updated,
+    pin: newPin,
+    formattedPin: `${newPin.slice(0, 3)}-${newPin.slice(3)}`,
+    fichaRef: canonicalRef,
+    clientName: client?.name || null,
+  };
+}
+
+export async function revokeOrDeleteAdminPriceOverridePin(params: {
+  companyId: string;
+  requestId: string;
+  adminUserId: string;
+  adminName: string;
+  reason?: string | null;
+  ipAddress?: string | null;
+}) {
+  const existing = await prisma.salePriceOverrideRequest.findFirst({
+    where: { id: params.requestId, companyId: params.companyId },
+  });
+  if (!existing) {
+    throw Object.assign(new Error('Liberação / PIN não encontrado.'), { status: 404 });
+  }
+  if (existing.status === 'CONSUMED') {
+    throw Object.assign(new Error('Este PIN já foi utilizado em uma venda concluída e não pode ser excluído.'), {
+      status: 409,
+    });
+  }
+
+  const revokeReason = params.reason?.trim() || 'PIN revogado / excluído pela administração';
+  const updated = await prisma.salePriceOverrideRequest.update({
+    where: { id: existing.id },
+    data: {
+      status: 'CANCELLED',
+      rejectionReason: revokeReason,
+      approvedByUserId: params.adminUserId,
+      approvedByName: params.adminName,
+      expiresAt: new Date(),
+    },
+  });
+
+  await recordOperationalAuditEvent({
+    companyId: params.companyId,
+    category: 'DISCOUNT',
+    action: 'SALE_PRICE_OVERRIDE_PIN_REVOKED',
+    entityType: 'SalePriceOverrideRequest',
+    entityReference: `OVR-${existing.id.slice(0, 8)}`,
+    entityId: existing.id,
+    previousValues: { status: existing.status, requestedValueCents: existing.requestedValueCents },
+    newValues: { status: 'CANCELLED' },
+    reason: revokeReason,
+    authorUserId: params.adminUserId,
+    authorName: params.adminName,
+    authorRole: 'ADMIN',
+    ipAddress: params.ipAddress || null,
+  });
+
+  return { revoked: true, request: updated };
 }

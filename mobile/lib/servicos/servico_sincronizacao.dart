@@ -205,8 +205,11 @@ class SyncService extends ChangeNotifier {
 
   bool isLegacyRequest(SyncRequest req) {
     if (req.type == 'REGISTER_SALE') {
+      final receiptExempt = req.payload['receiptExempt'] == true;
       final path = req.payload['pendingReceiptPath'] as String?;
-      if (path == null || path.trim().isEmpty) return true;
+      if (path == null || path.trim().isEmpty) {
+        return !receiptExempt;
+      }
       return !_checkFileExists(path);
     }
     return false;
@@ -403,16 +406,26 @@ class SyncService extends ChangeNotifier {
     return _synchronized(() async {
       final oldReceiptsToDelete = <String>[];
 
-      // Venda sem arquivo de comprovante local válido não pode entrar na fila offline
+      // Venda sem arquivo de comprovante local válido não pode entrar na fila offline,
+      // exceto quando a empresa opera sem obrigatoriedade de foto (receiptExempt == true).
       if (type == 'REGISTER_SALE') {
+        final receiptExempt = payload['receiptExempt'] == true;
         final pendingReceiptPath = payload['pendingReceiptPath'] as String?;
-        if (pendingReceiptPath == null ||
-            pendingReceiptPath.trim().isEmpty ||
-            !_checkFileExists(pendingReceiptPath) ||
-            !isPathInsideControlledDirectory(pendingReceiptPath)) {
+        final hasReceiptPath =
+            pendingReceiptPath != null && pendingReceiptPath.trim().isNotEmpty;
+        if (!hasReceiptPath && !receiptExempt) {
           if (kDebugMode) {
             print(
                 '[SyncService] Venda sem arquivo de comprovante válido na pasta controlada não pode ser enfileirada offline.');
+          }
+          return false;
+        }
+        if (hasReceiptPath &&
+            (!_checkFileExists(pendingReceiptPath) ||
+                !isPathInsideControlledDirectory(pendingReceiptPath))) {
+          if (kDebugMode) {
+            print(
+                '[SyncService] Venda com arquivo de comprovante inválido na pasta controlada não pode ser enfileirada offline.');
           }
           return false;
         }
@@ -608,6 +621,7 @@ class SyncService extends ChangeNotifier {
               }
               success = true;
             } else if (req.type == 'REGISTER_SALE') {
+              final receiptExempt = req.payload['receiptExempt'] == true;
               final pendingReceiptPath =
                   req.payload['pendingReceiptPath'] as String?;
               final pendingSheetPhotoPath =
@@ -643,6 +657,13 @@ class SyncService extends ChangeNotifier {
                   throw StateError(
                       'Falha ao persistir remoção do item sincronizado. Comprovante preservado.');
                 }
+              } else if (receiptExempt &&
+                  (pendingReceiptPath == null || pendingReceiptPath.isEmpty)) {
+                await apiService.registerSale(
+                  req.payload,
+                  idempotencyKey: req.id,
+                );
+                success = true;
               } else {
                 throw StateError('Comprovante local ausente ou inacessível.');
               }

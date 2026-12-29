@@ -8,6 +8,7 @@ import '../utils/whatsapp_launcher.dart';
 import '../widgets/authenticated_image.dart';
 import '../widgets/fullscreen_signature_screen.dart';
 import '../widgets/admin_ficha_actions.dart';
+import 'tela_arquivo_pdfs_365d.dart';
 
 String formatCentsBRL(int cents) {
   final value = cents / 100.0;
@@ -36,7 +37,7 @@ String advanceCategoryLabel(String category) {
 }
 
 class TelaValesAdmin extends StatefulWidget {
-  final String profileRole; // 'PHOTOGRAPHER' | 'SELLER'
+  final String profileRole; // 'ALL' | 'PHOTOGRAPHER' | 'SELLER'
 
   const TelaValesAdmin({
     super.key,
@@ -52,12 +53,15 @@ class _TelaValesAdminState extends State<TelaValesAdmin> {
   bool _isLoading = true;
   String? _error;
   List<Map<String, dynamic>> _professionals = [];
+  List<Map<String, dynamic>> _pendingApprovals = [];
   Map<String, dynamic> _summary = {};
   Map<String, dynamic> _companyConfig = {};
 
+  bool get _isAllStaff => widget.profileRole.toUpperCase() == 'ALL';
   bool get _isPhotographer => widget.profileRole.toUpperCase() == 'PHOTOGRAPHER';
-  String get _title =>
-      _isPhotographer ? 'Vales · Fotógrafos' : 'Vales · Vendedores';
+  String get _title => _isAllStaff
+      ? 'Vale Funcionário'
+      : (_isPhotographer ? 'Vales · Fotógrafos' : 'Vales · Vendedores');
 
   @override
   void initState() {
@@ -79,12 +83,21 @@ class _TelaValesAdminState extends State<TelaValesAdmin> {
       _error = null;
     });
     try {
-      final res = await _api.getAdvancesByRole(
-        _isPhotographer ? 'PHOTOGRAPHER' : 'SELLER',
-      );
+      final res = _isAllStaff
+          ? await _api.getUnifiedStaffAdvances()
+          : await _api.getAdvancesByRole(
+              _isPhotographer ? 'PHOTOGRAPHER' : 'SELLER',
+            );
       if (!mounted) return;
+      final rawList = (res['staff'] ?? res['professionals']) as List?;
+      final rawPending = res['pendingAdminApprovals'] as List?;
       setState(() {
-        _professionals = (res['professionals'] as List?)
+        _professionals = rawList
+                ?.whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList() ??
+            [];
+        _pendingApprovals = rawPending
                 ?.whereType<Map>()
                 .map((e) => Map<String, dynamic>.from(e))
                 .toList() ??
@@ -243,6 +256,17 @@ class _TelaValesAdminState extends State<TelaValesAdmin> {
         iconTheme: const IconThemeData(color: Colors.white),
         actions: [
           IconButton(
+            icon: const Icon(Icons.picture_as_pdf_rounded,
+                color: Color(0xFF38BDF8)),
+            tooltip: 'Arquivo de PDFs (365 dias)',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const TelaArquivoPdfs365d(isAdmin: true),
+              ),
+            ),
+          ),
+          IconButton(
             icon: const Icon(Icons.tune_rounded, color: Color(0xFFD8B4FE)),
             tooltip: 'Configurar Alertas',
             onPressed: _showConfigDialog,
@@ -299,7 +323,7 @@ class _TelaValesAdminState extends State<TelaValesAdmin> {
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Text(
-                                  'TOTAL EM ABERTO (${_isPhotographer ? 'FOTÓGRAFOS' : 'VENDEDORES'})',
+                                  'TOTAL EM ABERTO (${_isAllStaff ? 'TODOS OS FUNCIONÁRIOS' : (_isPhotographer ? 'FOTÓGRAFOS' : 'VENDEDORES')})',
                                   style: const TextStyle(
                                     color: Color(0xFFD8B4FE),
                                     fontSize: 11,
@@ -343,6 +367,191 @@ class _TelaValesAdminState extends State<TelaValesAdmin> {
                           ],
                         ),
                       ),
+                      if (_pendingApprovals.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF59E0B).withOpacity(0.12),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: const Color(0xFFF59E0B).withOpacity(0.6),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(Icons.pending_actions_rounded,
+                                      color: Color(0xFFF59E0B), size: 18),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      '${_pendingApprovals.length} Solicitação(ões) de Vale da Rua Aguardando Aprovação',
+                                      style: const TextStyle(
+                                        color: Color(0xFFF59E0B),
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              ..._pendingApprovals.map((req) {
+                                final uName = (req['user'] is Map
+                                        ? req['user']['name']
+                                        : 'Funcionário')
+                                    .toString();
+                                final amt = int.tryParse(
+                                        (req['amountCents'] ?? 0).toString()) ??
+                                    0;
+                                final notes = (req['notes'] ?? '').toString();
+                                return Container(
+                                  margin: const EdgeInsets.only(top: 6),
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: lumoraBgDark,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              uName,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 13.5,
+                                              ),
+                                            ),
+                                          ),
+                                          Text(
+                                            formatCentsBRL(amt),
+                                            style: const TextStyle(
+                                              color: Color(0xFFF59E0B),
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 14,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      if (notes.isNotEmpty)
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 3),
+                                          child: Text(
+                                            notes,
+                                            style: const TextStyle(
+                                              color: Colors.white70,
+                                              fontSize: 11.5,
+                                            ),
+                                          ),
+                                        ),
+                                      const SizedBox(height: 8),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: ElevatedButton.icon(
+                                              style: ElevatedButton.styleFrom(
+                                                backgroundColor:
+                                                    const Color(0xFF10B981),
+                                                foregroundColor: Colors.white,
+                                              ),
+                                              onPressed: () async {
+                                                try {
+                                                  await _api
+                                                      .approveStaffAdvance(
+                                                    req['id'].toString(),
+                                                    approve: true,
+                                                  );
+                                                  if (mounted) {
+                                                    ScaffoldMessenger.of(
+                                                            context)
+                                                        .showSnackBar(
+                                                      const SnackBar(
+                                                        content: Text(
+                                                            'Vale aprovado e PDF arquivado por 365 dias!'),
+                                                        backgroundColor:
+                                                            Colors.green,
+                                                      ),
+                                                    );
+                                                  }
+                                                  _loadData();
+                                                } catch (e) {
+                                                  if (mounted) {
+                                                    ScaffoldMessenger.of(
+                                                            context)
+                                                        .showSnackBar(
+                                                      SnackBar(
+                                                        content: Text('$e'),
+                                                        backgroundColor:
+                                                            Colors.redAccent,
+                                                      ),
+                                                    );
+                                                  }
+                                                }
+                                              },
+                                              icon: const Icon(
+                                                  Icons.check_rounded,
+                                                  size: 16),
+                                              label: const Text('Aprovar'),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: OutlinedButton.icon(
+                                              style: OutlinedButton.styleFrom(
+                                                foregroundColor:
+                                                    Colors.redAccent,
+                                                side: const BorderSide(
+                                                    color: Colors.redAccent),
+                                              ),
+                                              onPressed: () async {
+                                                try {
+                                                  await _api
+                                                      .approveStaffAdvance(
+                                                    req['id'].toString(),
+                                                    approve: false,
+                                                    rejectionReason:
+                                                        'Recusado pelo Administrador',
+                                                  );
+                                                  _loadData();
+                                                } catch (e) {
+                                                  if (mounted) {
+                                                    ScaffoldMessenger.of(
+                                                            context)
+                                                        .showSnackBar(
+                                                      SnackBar(
+                                                        content: Text('$e'),
+                                                        backgroundColor:
+                                                            Colors.redAccent,
+                                                      ),
+                                                    );
+                                                  }
+                                                }
+                                              },
+                                              icon: const Icon(
+                                                  Icons.close_rounded,
+                                                  size: 16),
+                                              label: const Text('Recusar'),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }),
+                            ],
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 16),
                       if (_professionals.isEmpty)
                         const Padding(
@@ -390,7 +599,11 @@ class _TelaValesAdminState extends State<TelaValesAdmin> {
                                   MaterialPageRoute(
                                     builder: (_) => TelaExtratoValeAdmin(
                                       userId: p['userId'].toString(),
-                                      profileRole: _isPhotographer ? 'PHOTOGRAPHER' : 'SELLER',
+                                      profileRole: (p['profileRole'] ??
+                                              (_isPhotographer
+                                                  ? 'PHOTOGRAPHER'
+                                                  : 'SELLER'))
+                                          .toString(),
                                     ),
                                   ),
                                 );

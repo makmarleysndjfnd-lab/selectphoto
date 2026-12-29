@@ -34,6 +34,8 @@ import {
 import {
   generateAdminOfflinePin,
   resolveSalePriceOverrideApproval,
+  updateAdminPriceOverridePin,
+  revokeOrDeleteAdminPriceOverridePin,
 } from '../services/salePriceOverrideService';
 import { buildConfirmedSaleWhere, isSaleConfirmedForCompany } from '../utils/confirmedSaleFilter';
 import {
@@ -3740,7 +3742,7 @@ router.get('/price-override/requests', authenticateToken, async (req: AuthReques
       where: {
         companyId,
         ...(!isManager ? { sellerId: req.user!.id } : {}),
-        ...(statusParam && ['PENDING', 'APPROVED', 'REJECTED', 'CONSUMED'].includes(statusParam)
+        ...(statusParam && ['PENDING', 'APPROVED', 'REJECTED', 'CONSUMED', 'CANCELLED'].includes(statusParam)
           ? { status: statusParam }
           : {}),
         ...(clientIdParam ? { clientId: clientIdParam } : {}),
@@ -3762,10 +3764,15 @@ router.get('/price-override/requests', authenticateToken, async (req: AuthReques
     const clientMap = new Map(clients.map((c) => [c.id, c]));
 
     return res.json({
-      requests: rows.map((r) => ({
-        ...r,
-        client: clientMap.get(r.clientId) || null,
-      })),
+      requests: rows.map((r) => {
+        const c = clientMap.get(r.clientId) || null;
+        return {
+          ...r,
+          client: c,
+          fichaRef: c?.visibleCode || c?.sequenceNumber || r.clientId,
+          isPinEntry: Boolean(r.pinCodeHash),
+        };
+      }),
     });
   } catch (error: any) {
     return res.status(500).json({ error: error.message || 'Falha ao listar solicitações de preço.' });
@@ -3872,6 +3879,74 @@ router.post('/price-override/generate-pin', authenticateToken, async (req: AuthR
       return res.status(error.status).json({ error: error.message });
     }
     return res.status(500).json({ error: error.message || 'Falha ao gerar PIN offline.' });
+  }
+});
+
+router.put('/price-override/:id', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const companyId = req.user?.companyId;
+    if (!companyId || !SALE_MANAGER_ROLES.includes(String(req.user?.role || '').toUpperCase())) {
+      return res.status(403).json({ error: 'Apenas administradores podem alterar PINs de liberação.' });
+    }
+    const id = String(req.params.id || '').trim();
+    const bookQuantity =
+      req.body?.bookQuantity !== undefined || req.body?.quantity !== undefined
+        ? Math.max(1, Math.min(100, Math.round(Number(req.body?.bookQuantity ?? req.body?.quantity))))
+        : undefined;
+    const authorizedValueCents =
+      req.body?.authorizedValueCents !== undefined
+        ? Math.round(Number(req.body.authorizedValueCents))
+        : req.body?.authorizedValue !== undefined || req.body?.value !== undefined
+        ? Math.round(Number(req.body?.authorizedValue ?? req.body?.value) * 100)
+        : undefined;
+    const reason = req.body?.reason !== undefined ? String(req.body.reason).trim() : undefined;
+
+    const admin = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } });
+    const result = await updateAdminPriceOverridePin({
+      companyId,
+      requestId: id,
+      bookQuantity,
+      authorizedValueCents,
+      reason,
+      adminUserId: req.user!.id,
+      adminName: admin?.name || 'Administrador',
+      ipAddress: (req.ip || null) as string | null,
+    });
+
+    return res.json(result);
+  } catch (error: any) {
+    if (error?.status) {
+      return res.status(error.status).json({ error: error.message });
+    }
+    return res.status(500).json({ error: error.message || 'Falha ao alterar PIN de liberação.' });
+  }
+});
+
+router.delete('/price-override/:id', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const companyId = req.user?.companyId;
+    if (!companyId || !SALE_MANAGER_ROLES.includes(String(req.user?.role || '').toUpperCase())) {
+      return res.status(403).json({ error: 'Apenas administradores podem excluir/revogar PINs de liberação.' });
+    }
+    const id = String(req.params.id || '').trim();
+    const reason = req.body?.reason ? String(req.body.reason).trim() : undefined;
+
+    const admin = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } });
+    const result = await revokeOrDeleteAdminPriceOverridePin({
+      companyId,
+      requestId: id,
+      adminUserId: req.user!.id,
+      adminName: admin?.name || 'Administrador',
+      reason,
+      ipAddress: (req.ip || null) as string | null,
+    });
+
+    return res.json(result);
+  } catch (error: any) {
+    if (error?.status) {
+      return res.status(error.status).json({ error: error.message });
+    }
+    return res.status(500).json({ error: error.message || 'Falha ao revogar PIN de liberação.' });
   }
 });
 
