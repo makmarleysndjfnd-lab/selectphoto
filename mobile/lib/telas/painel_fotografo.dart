@@ -1581,7 +1581,7 @@ class _PhotographerDashboardState extends State<PhotographerDashboard>
                   Builder(
                     builder: (ctx) {
                       final prov = ctx.watch<CompanyFeaturesProvider>();
-                      final showMonthlyExtract = prov.regime.isMonthly ||
+                      final showMonthlyExtract = prov.regime.isMonthly &&
                           prov.regime.showMonthlyExtractToStaff;
                       if (!showMonthlyExtract) return const SizedBox.shrink();
                       return IconButton(
